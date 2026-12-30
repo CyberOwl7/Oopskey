@@ -1,0 +1,228 @@
+//! The worker thread: follows the focused field, checks it and publishes what to mark.
+
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use oopskey_core::{Checker, Issue, Settings, Store};
+use windows::Win32::Foundation::RECT;
+
+use crate::reader::{Field, Range, Reader};
+use crate::system;
+
+const TICK: Duration = Duration::from_millis(120);
+/// With no key or mouse input for this long, the field is looked at less often.
+const IDLE_AFTER: Duration = Duration::from_millis(1800);
+const IDLE_TICK: Duration = Duration::from_millis(1000);
+/// The word at the caret is left alone until typing pauses this long.
+const PAUSE: Duration = Duration::from_millis(1200);
+
+pub enum Command {
+    Fix { generation: u64, index: usize, replacement: String },
+    Ignore(Issue),
+    Learn(String),
+    Configure(Settings),
+    Pause(bool),
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Mark {
+    pub issue: Issue,
+    /// Empty when the field can't say where its words are.
+    pub rects: Vec<RECT>,
+}
+
+/// What the interface shows.
+#[derive(Clone, Default, PartialEq)]
+pub struct View {
+    /// Changes whenever the list of issues does.
+    pub generation: u64,
+    /// Program that was last typed in, such as "notepad.exe".
+    pub app: String,
+    pub bounds: RECT,
+    pub caret: Option<usize>,
+    pub knows_positions: bool,
+    pub marks: Vec<Mark>,
+}
+
+pub type SharedView = Arc<Mutex<View>>;
+
+pub struct Watcher {
+    reader: Reader,
+    checker: Checker,
+    store: Store,
+    settings: Settings,
+    paused: bool,
+    view: SharedView,
+    notify: Box<dyn Fn()>,
+    field: Option<Field>,
+    found: Vec<(Issue, Option<Range>)>,
+    generation: u64,
+    text_changed: Instant,
+    last_look: Instant,
+    window: isize,
+    app: String,
+}
+
+impl Watcher {
+    pub fn run(
+        commands: Receiver<Command>,
+        view: SharedView,
+        store: Store,
+        settings: Settings,
+        notify: Box<dyn Fn()>,
+    ) -> windows::core::Result<()> {
+        let mut checker = Checker::new(&settings);
+        checker.set_ignored(store.ignored());
+        let mut watcher = Self {
+            reader: Reader::new()?,
+            checker,
+            store,
+            settings,
+            paused: false,
+            view,
+            notify,
+            field: None,
+            found: Vec::new(),
+            generation: 0,
+            text_changed: Instant::now(),
+            last_look: Instant::now(),
+            window: 0,
+            app: String::new(),
+        };
+        loop {
+            match commands.recv_timeout(TICK) {
+                Ok(command) => watcher.obey(command),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+            let idle = system::since_last_input() > IDLE_AFTER;
+            if !idle || watcher.last_look.elapsed() > IDLE_TICK {
+                watcher.look();
+                watcher.last_look = Instant::now();
+            }
+        }
+    }
+
+    fn obey(&mut self, command: Command) {
+        match command {
+            Command::Fix { generation, index, replacement } => {
+                if generation == self.generation
+                    && let Some(field) = &self.field
+                    && let Some((issue, range)) = self.found.get(index)
+                {
+                    field.apply(issue, range.as_ref(), &replacement);
+                }
+            }
+            Command::Ignore(issue) => {
+                let _ = self.store.ignore(&issue.ignore_key());
+                self.checker.set_ignored(self.store.ignored());
+            }
+            Command::Learn(word) => {
+                let _ = self.store.add_word(&word);
+                self.checker.set_words(self.store.words());
+            }
+            Command::Configure(settings) => {
+                if (settings.english, settings.style_suggestions)
+                    != (self.settings.english, self.settings.style_suggestions)
+                {
+                    self.checker = Checker::new(&settings);
+                    self.checker.set_ignored(self.store.ignored());
+                    self.checker.set_words(self.store.words());
+                }
+                self.settings = settings;
+            }
+            Command::Pause(paused) => self.paused = paused,
+        }
+        self.field = None;
+        self.last_look = Instant::now() - 2 * IDLE_TICK;
+    }
+
+    fn look(&mut self) {
+        let Some((window, process)) = system::foreground() else {
+            return self.clear();
+        };
+        // Oopskey's own menu takes the focus for a moment.
+        if process == std::process::id() {
+            return;
+        }
+        if window != self.window {
+            self.window = window;
+            self.app = system::program_name(process).unwrap_or_default();
+            // The dictionary may have been edited by hand in the meantime.
+            self.checker.set_words(self.store.words());
+        }
+        if self.paused || self.settings.is_excluded(&self.app) {
+            return self.clear();
+        }
+        let Some(field) = self.reader.focused() else {
+            return self.clear();
+        };
+
+        let same_field =
+            self.field.as_ref().is_some_and(|old| self.reader.is_same_field(old, &field));
+        let same_text = same_field && self.field.as_ref().is_some_and(|old| old.text == field.text);
+        if !same_text {
+            if same_field {
+                self.text_changed = Instant::now();
+            }
+            let issues = self.checker.check(&field.text);
+            self.found = issues
+                .into_iter()
+                .map(|issue| {
+                    let range = field.locate(&issue);
+                    (issue, range)
+                })
+                .collect();
+            self.generation += 1;
+        }
+        self.publish(&field);
+        self.field = Some(field);
+    }
+
+    fn publish(&self, field: &Field) {
+        let typing = self.text_changed.elapsed() < PAUSE;
+        let marks = self
+            .found
+            .iter()
+            .map(|(issue, range)| {
+                let at_caret = field.caret.is_none_or(|c| issue.start <= c && c <= issue.end);
+                let rects = match range {
+                    Some(range) if !(typing && at_caret) => field.rects(range),
+                    _ => Vec::new(),
+                };
+                Mark { issue: issue.clone(), rects }
+            })
+            .collect();
+        self.show(View {
+            generation: self.generation,
+            app: self.app.clone(),
+            bounds: field.bounds,
+            caret: field.caret,
+            knows_positions: field.knows_positions(),
+            marks: if typing && !field.knows_positions() { Vec::new() } else { marks },
+        });
+    }
+
+    fn clear(&mut self) {
+        self.field = None;
+        self.found.clear();
+        self.generation += 1;
+        let app = if self.app.eq_ignore_ascii_case("explorer.exe") {
+            // The way to the tray menu leads through the taskbar, which is not the app meant.
+            self.view.lock().unwrap().app.clone()
+        } else {
+            self.app.clone()
+        };
+        self.show(View { app, ..View::default() });
+    }
+
+    fn show(&self, view: View) {
+        let mut shown = self.view.lock().unwrap();
+        if *shown != view {
+            *shown = view;
+            drop(shown);
+            (self.notify)();
+        }
+    }
+}

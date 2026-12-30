@@ -1,0 +1,117 @@
+//! Small questions to Windows.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use windows::Win32::Foundation::{CloseHandle, POINT, RECT};
+use windows::Win32::Globalization::GetUserDefaultLocaleName;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_NAME: PCWSTR = w!("Oopskey");
+
+/// The window in front and its process.
+pub fn foreground() -> Option<(isize, u32)> {
+    unsafe {
+        let window = GetForegroundWindow();
+        let mut process = 0;
+        GetWindowThreadProcessId(window, Some(&mut process));
+        (process != 0).then_some((window.0 as isize, process))
+    }
+}
+
+/// The program file name of a process, such as "notepad.exe".
+pub fn program_name(process: u32) -> Option<String> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
+        let mut path = [0u16; 1024];
+        let mut length = path.len() as u32;
+        let buffer = PWSTR(path.as_mut_ptr());
+        let result = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buffer, &mut length);
+        let _ = CloseHandle(handle);
+        result.ok()?;
+        let path = String::from_utf16_lossy(&path[..length as usize]);
+        Some(Path::new(&path).file_name()?.to_string_lossy().into_owned())
+    }
+}
+
+pub fn since_last_input() -> Duration {
+    let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe {
+        let _ = GetLastInputInfo(&mut info);
+        Duration::from_millis(GetTickCount().wrapping_sub(info.dwTime) as u64)
+    }
+}
+
+pub fn locale() -> String {
+    let mut name = [0u16; 85];
+    let length = unsafe { GetUserDefaultLocaleName(&mut name) };
+    String::from_utf16_lossy(&name[..(length.max(1) - 1) as usize])
+}
+
+pub fn data_folder() -> PathBuf {
+    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Oopskey")
+}
+
+/// Display scale at a point: 1.0 is 96 dots per inch.
+pub fn scale_at(point: POINT) -> f32 {
+    let (mut x, mut y) = (96, 96);
+    unsafe {
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    }
+    x as f32 / 96.0
+}
+
+/// The part of the screen at a point that the taskbar leaves free.
+pub fn work_area(point: POINT) -> RECT {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        let _ = GetMonitorInfoW(monitor, &mut info);
+    }
+    info.rcWork
+}
+
+pub fn uses_dark_theme() -> bool {
+    let mut light = 1u32;
+    let mut size = size_of::<u32>() as u32;
+    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    unsafe {
+        let _ = RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut light as *mut u32 as *mut _),
+            Some(&mut size),
+        );
+    }
+    light == 0
+}
+
+pub fn starts_with_windows() -> bool {
+    let kind = RRF_RT_REG_SZ;
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME, kind, None, None, None) }.is_ok()
+}
+
+pub fn set_starts_with_windows(on: bool) {
+    unsafe {
+        if !on {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME);
+        } else if let Ok(program) = std::env::current_exe() {
+            let command = HSTRING::from(format!("\"{}\"", program.display()));
+            let bytes = (command.len() as u32 + 1) * 2;
+            let data = Some(command.as_ptr() as *const _);
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME, REG_SZ.0, data, bytes);
+        }
+    }
+}
