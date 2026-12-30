@@ -1,7 +1,10 @@
-//! Oopskey's checking engine. It has no platform code and no network code.
+//! Checks German and English text. It has no platform code and no network code.
 
 mod checker;
+mod engine;
+mod phrases;
 mod settings;
 
 pub use checker::{Checker, Fix, Issue, Kind};
-pub use settings::{English, Settings, Store};
+pub use engine::Layout;
+pub use settings::{Settings, Store};

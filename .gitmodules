@@ -1,0 +1,3 @@
+[submodule "vendor/flickwort"]
+	path = vendor/flickwort
+	url = https://github.com/CyberOwl7/Flickwort.git

@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
-use oopskey_core::{English, Settings, Store};
+use oopskey_core::{Settings, Store};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -37,11 +37,12 @@ const KEY_ROW: i32 = 10;
 const MENU_PAUSE: usize = 1;
 const MENU_NEXT: usize = 2;
 const MENU_APP: usize = 3;
-const MENU_STYLE: usize = 4;
+const MENU_UNSURE: usize = 4;
 const MENU_DICTIONARY: usize = 5;
 const MENU_STARTUP: usize = 6;
 const MENU_QUIT: usize = 7;
-const MENU_ENGLISH: usize = 20;
+const MENU_GERMAN: usize = 8;
+const MENU_ENGLISH: usize = 9;
 
 struct App {
     main: HWND,
@@ -88,7 +89,7 @@ pub fn run() -> Result<()> {
 
         let store = Store::new(system::data_folder());
         let first_run = !store.dictionary_path().exists();
-        let settings = store.settings(Settings::for_locale(&system::locale()));
+        let settings = store.settings();
         if first_run {
             store.save_settings(&settings).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
             store.add_word("Oopskey").map_err(|e| Error::new(E_FAIL, e.to_string()))?;
@@ -419,16 +420,6 @@ fn copy_text(target: &mut [u16], text: &str) {
     }
 }
 
-fn english_name(english: English) -> &'static str {
-    match english {
-        English::American => "American",
-        English::British => "British",
-        English::Canadian => "Canadian",
-        English::Australian => "Australian",
-        English::Indian => "Indian",
-    }
-}
-
 /// The tray menu. Windows runs its own message loop while the menu is open, so the app must not
 /// stay borrowed during that time.
 fn show_menu(window: HWND) {
@@ -439,14 +430,9 @@ fn show_menu(window: HWND) {
     };
     let ticked = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
     let picked = unsafe {
-        let (Ok(menu), Ok(english)) = (CreatePopupMenu(), CreatePopupMenu()) else {
+        let Ok(menu) = CreatePopupMenu() else {
             return;
         };
-        for (i, choice) in English::ALL.into_iter().enumerate() {
-            let flags = ticked(choice == settings.english);
-            let _ =
-                AppendMenuW(english, flags, MENU_ENGLISH + i, &HSTRING::from(english_name(choice)));
-        }
         let _ = AppendMenuW(menu, ticked(!paused), MENU_PAUSE, w!("Check my typing"));
         if !app.is_empty() {
             let name = app.strip_suffix(".exe").unwrap_or(&app);
@@ -455,9 +441,11 @@ fn show_menu(window: HWND) {
         }
         let _ = AppendMenuW(menu, MF_STRING, MENU_NEXT, w!("Fix nearest mistake\tCtrl+Alt+O"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_POPUP, english.0 as usize, w!("English"));
-        let style = ticked(settings.style_suggestions);
-        let _ = AppendMenuW(menu, style, MENU_STYLE, w!("Also suggest better style"));
+        let _ = AppendMenuW(menu, ticked(settings.german), MENU_GERMAN, w!("German"));
+        let _ = AppendMenuW(menu, ticked(settings.english), MENU_ENGLISH, w!("English"));
+        let unsure = ticked(settings.unsure_suggestions);
+        let _ = AppendMenuW(menu, unsure, MENU_UNSURE, w!("Also show unsure suggestions"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, MENU_DICTIONARY, w!("Edit my dictionary"));
         let startup = ticked(system::starts_with_windows());
         let _ = AppendMenuW(menu, startup, MENU_STARTUP, w!("Start with Windows"));
@@ -487,8 +475,16 @@ fn show_menu(window: HWND) {
         MENU_APP => {
             with_app(|state| state.change_settings(|s| s.toggle_excluded(&app)));
         }
-        MENU_STYLE => {
-            with_app(|app| app.change_settings(|s| s.style_suggestions = !s.style_suggestions));
+        MENU_GERMAN => {
+            with_app(|app| app.change_settings(|s| s.german = !s.german));
+        }
+        MENU_ENGLISH => {
+            with_app(|app| app.change_settings(|s| s.english = !s.english));
+        }
+        MENU_UNSURE => {
+            with_app(|app| {
+                app.change_settings(|s| s.unsure_suggestions = !s.unsure_suggestions);
+            });
         }
         MENU_DICTIONARY => {
             let path = with_app(|app| app.store.dictionary_path()).unwrap_or_default();
@@ -501,10 +497,6 @@ fn show_menu(window: HWND) {
         MENU_QUIT => unsafe {
             let _ = DestroyWindow(window);
         },
-        n if (MENU_ENGLISH..MENU_ENGLISH + English::ALL.len()).contains(&n) => {
-            let english = English::ALL[n - MENU_ENGLISH];
-            with_app(|app| app.change_settings(|s| s.english = english));
-        }
         _ => {}
     }
 }

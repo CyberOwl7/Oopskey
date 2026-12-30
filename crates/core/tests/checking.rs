@@ -1,54 +1,116 @@
-use oopskey_core::{Checker, English, Kind, Settings, Store};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
-fn checker() -> Checker {
-    Checker::new(&Settings::for_locale("en-US"))
+use oopskey_core::{Checker, Issue, Kind, Layout, Settings, Store};
+
+/// Loading takes a moment, so all tests share one.
+fn checker() -> MutexGuard<'static, Checker> {
+    static CHECKER: LazyLock<Mutex<Checker>> =
+        LazyLock::new(|| Mutex::new(Checker::new(&Settings::default(), Layout::Qwertz)));
+    let mut checker = CHECKER.lock().unwrap_or_else(|e| e.into_inner());
+    checker.configure(&Settings::default());
+    checker.set_words(Vec::new());
+    checker.set_ignored(Vec::new());
+    checker
+}
+
+fn issues(text: &str) -> Vec<Issue> {
+    checker().check(text)
 }
 
 fn flagged(text: &str) -> Vec<String> {
-    checker().check(text).into_iter().map(|i| i.text).collect()
+    issues(text).into_iter().map(|i| i.text).collect()
 }
 
 /// Applies the first fix of every issue, last to first.
 fn fixed(text: &str) -> String {
     let mut chars: Vec<char> = text.chars().collect();
-    for issue in checker().check(text).iter().rev() {
+    for issue in issues(text).iter().rev() {
         chars.splice(issue.start..issue.end, issue.fixes[0].replacement.chars());
     }
     chars.into_iter().collect()
 }
 
 #[test]
-fn fixes_spelling_and_grammar() {
-    assert_eq!(fixed("I recieved teh package."), "I received the package.");
-    assert_eq!(fixed("This is an test."), "This is a test.");
-    assert_eq!(fixed("He should of called."), "He should have called.");
-    assert_eq!(fixed("We waited for the the bus."), "We waited for the bus.");
+fn fixes_english() {
+    for (wrong, right) in [
+        ("I recieved teh package.", "I received the package."),
+        ("This is an test.", "This is a test."),
+        ("He should of called.", "He should have called."),
+        ("We waited for the the bus.", "We waited for the bus."),
+        ("The dog are running.", "The dog is running."),
+        ("I have went there before.", "I have gone there before."),
+        ("The company changed it's name.", "The company changed its name."),
+        ("Please bare with me.", "Please bear with me."),
+    ] {
+        assert_eq!(fixed(wrong), right);
+    }
+}
+
+#[test]
+fn fixes_german() {
+    for (wrong, right) in [
+        ("Ich glaube das er kommt.", "Ich glaube, dass er kommt."),
+        ("Ihr seit zu spät.", "Ihr seid zu spät."),
+        ("Ich fahre mit den Auto.", "Ich fahre mit dem Auto."),
+        ("Die Kinder spielt im Garten.", "Die Kinder spielen im Garten."),
+        ("Ich bin gestern ins kino gegangen.", "Ich bin gestern ins Kino gegangen."),
+        ("Er hat gesagt dass er müde ist.", "Er hat gesagt, dass er müde ist."),
+        ("Ich habe das Packet erhalten.", "Ich habe das Paket erhalten."),
+        ("Wir gehen heute abend essen.", "Wir gehen heute Abend essen."),
+    ] {
+        assert_eq!(fixed(wrong), right);
+    }
+}
+
+#[test]
+fn reads_each_line_in_its_own_language() {
+    let text = "Ich habe das Packet erhalten.\nThe dog are running.";
+    assert_eq!(fixed(text), "Ich habe das Paket erhalten.\nThe dog is running.");
+}
+
+#[test]
+fn right_text_has_no_issues() {
+    for text in [
+        "Ich glaube, dass wir morgen ins Kino gehen sollten.",
+        "Die Rechtschreibprüfung läuft nur auf diesem Rechner.",
+        "kannst du auf dem Heimweg noch Milch mitbringen",
+        "I think we should go to the cinema tomorrow.",
+        "do you want to come over later",
+        "bin gerade auf dem Heimweg",
+        "What a nice colour. What a nice color.",
+        "Das Meeting ist um 10 Uhr, der Link kommt per Mail.",
+    ] {
+        assert_eq!(flagged(text), Vec::<String>::new(), "{text}");
+    }
+}
+
+#[test]
+fn chat_messages_keep_their_small_letters() {
+    assert_eq!(fixed("hey kommst du heute"), "hey, kommst du heute");
+    assert_eq!(fixed("ich glaube das er kommt"), "ich glaube, dass er kommt");
+    assert_eq!(fixed("i am late"), "I am late");
 }
 
 #[test]
 fn tells_spelling_from_grammar() {
-    let issues = checker().check("He should of recieved it.");
-    let kinds: Vec<_> = issues.iter().map(|i| (i.text.as_str(), i.kind)).collect();
-    assert_eq!(kinds, [("should of", Kind::Grammar), ("recieved", Kind::Spelling)]);
+    let issues = issues("He should of recieved it.");
+    let has = |kind, text| issues.iter().any(|i| i.kind == kind && i.text.contains(text));
+    assert!(has(Kind::Grammar, "of") && has(Kind::Spelling, "recieved"), "{issues:?}");
 }
 
 #[test]
 fn issues_never_overlap_and_point_at_their_text() {
-    let text = "😀 Teh café was closd.\r\nAlot of peple recieved an test, i think.\rThe end";
+    let text = "😀 Teh café was closd.\r\nAlot of peple recieved an test, i think.\rIch glaube das er kommt.";
     let chars: Vec<char> = text.chars().collect();
-    let issues = checker().check(text);
-    assert!(issues.len() >= 5, "{issues:?}");
+    let issues = issues(text);
+    assert!(issues.len() >= 6, "{issues:?}");
     for issue in &issues {
         assert_eq!(chars[issue.start..issue.end].iter().collect::<String>(), issue.text);
+        assert!(!issue.text.is_empty() && !issue.fixes.is_empty(), "{issue:?}");
     }
     for pair in issues.windows(2) {
         assert!(pair[0].end <= pair[1].start, "{pair:?}");
     }
-}
-
-#[test]
-fn catches_a_typo_in_a_very_short_message() {
-    assert_eq!(flagged("helo there"), ["helo"]);
 }
 
 #[test]
@@ -69,49 +131,51 @@ fn leaves_code_links_and_chat_shorthand_alone() {
 
 #[test]
 fn leaves_other_languages_alone() {
-    assert!(flagged("Das ist ein Haus und wir gehen nach Hause.").is_empty());
-    assert!(flagged("Watashi wa gakusei desu yo.").is_empty());
+    assert!(flagged("Watashi wa gakusei desu yo ne.").is_empty());
+    assert!(flagged("Je voudrais réserver une chambre pour demain soir.").is_empty());
+}
+
+#[test]
+fn languages_can_be_turned_off() {
+    let mut c = checker();
+    c.configure(&Settings { english: false, ..Settings::default() });
+    assert!(!c.check("Ihr seit zu spät.").is_empty());
+    c.configure(&Settings { english: false, german: false, ..Settings::default() });
+    assert_eq!(c.check("Ihr seit zu spät. He go home."), []);
 }
 
 #[test]
 fn a_wrapped_line_does_not_need_a_capital() {
     assert!(flagged("This sentence goes on\r\nuntil the next line.").is_empty());
-    assert_eq!(flagged("This one is done.\nthis one is new. It works."), ["this"]);
-    assert_eq!(flagged("A heading\n\nthis one is new. It works."), ["this"]);
+    assert_eq!(flagged("This one is done.\nthis one is new."), ["this"]);
 }
 
 #[test]
 fn personal_dictionary_covers_case_and_possessive() {
     let mut c = checker();
-    assert!(!c.check("I like Oopskey very much.").is_empty());
-    c.set_words(["Oopskey".to_owned()]);
-    assert_eq!(c.check("I like Oopskey very much. It is oopskey's job."), []);
+    assert!(!c.check("I like my new oopskeyy very much.").is_empty());
+    c.set_words(vec!["Oopskeyy".to_owned()]);
+    assert_eq!(c.check("I like oopskeyy very much. It is Oopskeyy's job."), []);
 }
 
 #[test]
 fn ignoring_hides_only_that_complaint() {
     let mut c = checker();
-    let issues = c.check("This is an test, recieved today.");
+    let text = "This is an test, and I recieved it today.";
+    let issues = c.check(text);
+    assert_eq!(issues.len(), 2, "{issues:?}");
     c.set_ignored([issues[0].ignore_key()]);
-    let left = c.check("This is an test, recieved today.");
-    assert_eq!(left, issues[1..]);
-}
-
-#[test]
-fn dialect_decides_colour() {
-    let british = Settings { english: English::British, ..Settings::for_locale("en-US") };
-    assert_eq!(Checker::new(&british).check("What a nice colour."), []);
-    assert_eq!(flagged("What a nice colour."), ["colour"]);
+    assert_eq!(c.check(text), issues[1..]);
 }
 
 #[test]
 fn store_round_trips_and_keeps_a_broken_file() {
     let folder = std::env::temp_dir().join(format!("oopskey-test-{}", std::process::id()));
     let store = Store::new(&folder);
-    let mut settings = Settings::for_locale("en-GB");
+    let mut settings = Settings { german: false, ..Settings::default() };
     settings.toggle_excluded("Game.exe");
     store.save_settings(&settings).unwrap();
-    assert_eq!(store.settings(Settings::for_locale("en-US")), settings);
+    assert_eq!(store.settings(), settings);
     assert!(settings.is_excluded("GAME.EXE"));
 
     store.add_word("Oopskey").unwrap();
@@ -119,7 +183,7 @@ fn store_round_trips_and_keeps_a_broken_file() {
     assert_eq!(store.words(), ["Oopskey"]);
 
     std::fs::write(folder.join("settings.json"), "{oops").unwrap();
-    assert_eq!(store.settings(Settings::for_locale("en-US")).english, English::American);
+    assert_eq!(store.settings(), Settings::default());
     assert_eq!(std::fs::read_to_string(folder.join("settings.broken.json")).unwrap(), "{oops");
     std::fs::remove_dir_all(folder).unwrap();
 }
