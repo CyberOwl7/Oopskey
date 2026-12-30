@@ -7,15 +7,15 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use oopskey::reader::{Field, Reader};
-use oopskey_core::{Checker, Settings};
+use oopskey_core::{Checker, Layout, Settings};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-const WRONG: &str = "I recieved teh package.\r\nThis is an test.";
-const RIGHT: &str = "I received the package.\r\nThis is a test.";
+const WRONG: &str = "I recieved teh package.\r\nIch fahre mit den Auto.";
+const RIGHT: &str = "I received the package.\r\nIch fahre mit dem Auto.";
 
 /// Waits until `f` gives an answer.
 fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
@@ -30,7 +30,7 @@ fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
 }
 
 fn checker() -> Checker {
-    Checker::new(&Settings::for_locale("en-US"))
+    Checker::new(&Settings::default(), Layout::Qwertz)
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -227,7 +227,7 @@ fn fixes_text_in_a_browser() {
         (
             "editable",
             "<div id=t contenteditable spellcheck=false>I recieved <b>teh</b> package.\
-             <br>This is an test.</div>"
+             <br>Ich fahre mit den Auto.</div>"
                 .to_owned(),
         ),
     ] {

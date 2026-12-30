@@ -4,46 +4,22 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum English {
-    American,
-    British,
-    Canadian,
-    Australian,
-    Indian,
-}
-
-impl English {
-    pub const ALL: [English; 5] = [
-        English::American,
-        English::British,
-        English::Canadian,
-        English::Australian,
-        English::Indian,
-    ];
-
-    /// Picks from a locale name such as "en-GB". Anything unknown is American.
-    pub fn from_locale(locale: &str) -> Self {
-        match locale.rsplit(['-', '_']).next().unwrap_or("") {
-            "GB" | "IE" | "NZ" | "ZA" => English::British,
-            "CA" => English::Canadian,
-            "AU" => English::Australian,
-            "IN" => English::Indian,
-            _ => English::American,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
-    pub english: English,
-    /// Also show suggestions about wordiness and readability, not only mistakes.
+    #[serde(default = "yes")]
+    pub german: bool,
+    #[serde(default = "yes")]
+    pub english: bool,
+    /// Also show changes that are only likely to be right.
     #[serde(default)]
-    pub style_suggestions: bool,
+    pub unsure_suggestions: bool,
     /// Program file names that Oopskey leaves alone.
     #[serde(default = "default_excluded")]
     pub excluded_apps: Vec<String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn default_excluded() -> Vec<String> {
@@ -68,15 +44,18 @@ fn default_excluded() -> Vec<String> {
     .to_vec()
 }
 
-impl Settings {
-    pub fn for_locale(locale: &str) -> Self {
+impl Default for Settings {
+    fn default() -> Self {
         Self {
-            english: English::from_locale(locale),
-            style_suggestions: false,
+            german: true,
+            english: true,
+            unsure_suggestions: false,
             excluded_apps: default_excluded(),
         }
     }
+}
 
+impl Settings {
     pub fn is_excluded(&self, app: &str) -> bool {
         self.excluded_apps.iter().any(|a| a.eq_ignore_ascii_case(app))
     }
@@ -113,16 +92,16 @@ impl Store {
         self.folder.join("ignored.txt")
     }
 
-    /// Reads the settings, or `fallback` when there are none. A file that can't be read as
+    /// Reads the settings, or the usual ones when there are none. A file that can't be read as
     /// settings is kept under another name, so saving never destroys a hand edit.
-    pub fn settings(&self, fallback: Settings) -> Settings {
+    pub fn settings(&self) -> Settings {
         let path = self.settings_path();
         let Ok(text) = fs::read_to_string(&path) else {
-            return fallback;
+            return Settings::default();
         };
         serde_json::from_str(&text).unwrap_or_else(|_| {
             let _ = fs::rename(&path, self.folder.join("settings.broken.json"));
-            fallback
+            Settings::default()
         })
     }
 

@@ -72,7 +72,7 @@ impl Watcher {
         settings: Settings,
         notify: Box<dyn Fn()>,
     ) -> windows::core::Result<()> {
-        let mut checker = Checker::new(&settings);
+        let mut checker = Checker::new(&settings, system::keyboard_layout());
         checker.set_ignored(store.ignored());
         let mut watcher = Self {
             reader: Reader::new()?,
@@ -123,13 +123,7 @@ impl Watcher {
                 self.checker.set_words(self.store.words());
             }
             Command::Configure(settings) => {
-                if (settings.english, settings.style_suggestions)
-                    != (self.settings.english, self.settings.style_suggestions)
-                {
-                    self.checker = Checker::new(&settings);
-                    self.checker.set_ignored(self.store.ignored());
-                    self.checker.set_words(self.store.words());
-                }
+                self.checker.configure(&settings);
                 self.settings = settings;
             }
             Command::Pause(paused) => self.paused = paused,

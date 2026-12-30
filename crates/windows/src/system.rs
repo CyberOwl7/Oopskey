@@ -3,14 +3,16 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use oopskey_core::Layout;
 use windows::Win32::Foundation::{CloseHandle, POINT, RECT};
-use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyboardLayout, GetLastInputInfo, LASTINPUTINFO,
+};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -50,10 +52,15 @@ pub fn since_last_input() -> Duration {
     }
 }
 
-pub fn locale() -> String {
-    let mut name = [0u16; 85];
-    let length = unsafe { GetUserDefaultLocaleName(&mut name) };
-    String::from_utf16_lossy(&name[..(length.max(1) - 1) as usize])
+/// The keyboard of the window in front. Any German one has Y and Z swapped, others mostly don't.
+pub fn keyboard_layout() -> Layout {
+    const GERMAN: usize = 0x07;
+    let layout = unsafe {
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        GetKeyboardLayout(thread)
+    };
+    // The low ten bits name the language, whatever the country.
+    if layout.0 as usize & 0x3FF == GERMAN { Layout::Qwertz } else { Layout::Qwerty }
 }
 
 pub fn data_folder() -> PathBuf {
