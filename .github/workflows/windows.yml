@@ -41,6 +41,20 @@ jobs:
           name: screenshots
           path: shots
           if-no-files-found: ignore
+      - name: Print small screenshots
+        if: always()
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem shots/*.png | ForEach-Object {
+            $all = [Drawing.Bitmap]::new($_.FullName)
+            $area = [Drawing.Rectangle]::new(0, 0, [Math]::Min(900, $all.Width), [Math]::Min(600, $all.Height))
+            $part = $all.Clone($area, 'Format24bppRgb')
+            $out = [IO.MemoryStream]::new()
+            $part.Save($out, 'Png')
+            "SHOT $($_.Name)"
+            [Convert]::ToBase64String($out.ToArray()) -split '(.{4000})' | Where-Object { $_ } | ForEach-Object { "B64 $_" }
+          }
 
   package:
     runs-on: windows-latest
