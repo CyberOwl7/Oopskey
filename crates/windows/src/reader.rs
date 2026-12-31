@@ -223,7 +223,11 @@ impl Field {
             }
             let mut keys = typed(&correction.right);
             keys.extend((0..correction.behind).flat_map(|_| press(VK_RIGHT)));
-            SendInput(&keys, size_of::<INPUT>() as i32) == keys.len() as u32
+            if SendInput(&keys, size_of::<INPUT>() as i32) != keys.len() as u32 {
+                return false;
+            }
+            put_caret_back(pattern, correction);
+            true
         }
     }
 
@@ -318,6 +322,48 @@ fn find_nth(visible: &Range, text: &str, nth: usize) -> Option<Range> {
 fn holds(range: &Range, text: &str) -> bool {
     let limit = text.encode_utf16().count() as i32 + 1;
     unsafe { range.GetText(limit) }.is_ok_and(|found| string(found) == text)
+}
+
+/// Rich text boxes ignore arrow keys that come right behind text. There the caret is still behind
+/// the correction once that has arrived, and has to be moved in another way.
+unsafe fn put_caret_back(pattern: &IUIAutomationTextPattern, correction: &Correction) {
+    let stuck = correction.start + correction.right.chars().count();
+    let wanted = stuck + correction.behind;
+    let mut times_stuck = 0;
+    for _ in 0..15 {
+        std::thread::sleep(Duration::from_millis(15));
+        let Some(visible) = (unsafe { visible_range(pattern) }) else { return };
+        let caret = unsafe { caret_in(pattern, &visible) };
+        if caret == Some((wanted, false)) {
+            return;
+        }
+        let right = correction.right.as_str();
+        let has_arrived = unsafe { visible.GetText(MAX_TEXT) }
+            .map(string)
+            .is_ok_and(|text| text[byte_index(&text, correction.start)..].starts_with(right));
+        times_stuck =
+            if has_arrived && caret == Some((stuck, false)) { times_stuck + 1 } else { 0 };
+        if times_stuck == 2 {
+            if let Some(range) = unsafe { place(&visible, wanted) } {
+                let _ = unsafe { range.Select() };
+            }
+            return;
+        }
+    }
+}
+
+/// An empty range behind that many characters.
+unsafe fn place(visible: &Range, at: usize) -> Option<Range> {
+    let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
+    let text = string(unsafe { visible.GetText(MAX_TEXT) }.ok()?);
+    let before = &text[..byte_index(&text, at)];
+    let utf16 = before.encode_utf16().count();
+    [utf16, utf16 - before.matches("\r\n").count(), at].into_iter().find_map(|offset| unsafe {
+        let range = range_at(visible, offset, "").ok()?;
+        let until = visible.Clone().ok()?;
+        until.MoveEndpointByRange(end, &range, start).ok()?;
+        (string(until.GetText(MAX_TEXT).ok()?) == before).then_some(range)
+    })
 }
 
 /// Browsers move the selection a moment after they are asked to.
