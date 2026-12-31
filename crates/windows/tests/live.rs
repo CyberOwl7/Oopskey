@@ -363,7 +363,7 @@ fn plain(text: &str) -> String {
 }
 
 /// Types into the focused field while the app corrects it, and takes a correction back.
-fn type_with_corrections(reader: &Reader) {
+fn type_with_corrections(name: &str, reader: &Reader) {
     let text = || reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
     let becomes = |wanted: &str| {
         let mut last = String::new();
@@ -375,7 +375,7 @@ fn type_with_corrections(reader: &Reader) {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        panic!("{last:?} did not become {wanted:?}");
+        panic!("{last:?} did not become {wanted:?} in {name}");
     };
     type_in("I recieved it and ");
     becomes("I received it and");
@@ -401,11 +401,11 @@ fn type_with_corrections(reader: &Reader) {
 fn corrects_while_typing() {
     let _app = run_app("auto", r#"{"auto_correct":true}"#);
     let reader = Reader::new().unwrap();
-    for class in [w!("EDIT"), w!("RICHEDIT50W")] {
+    for (name, class) in [("EDIT", w!("EDIT")), ("RichEdit", w!("RICHEDIT50W"))] {
         let _host = Host::new(class, multiline(), "");
         // It takes a moment until the app has read its data and knows the field.
         std::thread::sleep(Duration::from_millis(5000));
-        type_with_corrections(&reader);
+        type_with_corrections(name, &reader);
     }
     for (name, tag) in [("auto-area", "textarea"), ("auto-div", "div contenteditable")] {
         let close = tag.split(' ').next().unwrap();
@@ -413,7 +413,7 @@ fn corrects_while_typing() {
         let _browser = Browser::open(name, &body);
         wait_for("the browser", || reader.focused());
         std::thread::sleep(Duration::from_millis(3000));
-        type_with_corrections(&reader);
+        type_with_corrections(name, &reader);
     }
 }
 

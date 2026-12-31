@@ -374,7 +374,11 @@ fn press(vk: VIRTUAL_KEY) -> [INPUT; 2] {
     [key(vk, 0, down), key(vk, 0, down | KEYEVENTF_KEYUP)]
 }
 
+/// `unit` is the character to type, or zero for a key.
 fn key(vk: VIRTUAL_KEY, unit: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    // Some programs look at where the key is on the keyboard.
+    let place = || unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16;
+    let unit = if vk.0 == 0 { unit } else { place() };
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
