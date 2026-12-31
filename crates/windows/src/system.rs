@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use oopskey_core::Layout;
-use windows::Win32::Foundation::{CloseHandle, POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -14,7 +14,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, GetLastInputInfo, LASTINPUTINFO, VK_CONTROL, VK_LBUTTON,
     VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GUITHREADINFO, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
+    SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_USER,
+};
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -58,6 +61,27 @@ pub fn holds_modifier() -> bool {
     [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_LBUTTON, VK_RBUTTON]
         .iter()
         .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
+}
+
+/// Makes "undo" stop here. Rich text boxes, such as the one in Notepad, would take back everything
+/// that was typed before along with the correction. Other fields do this by themselves.
+pub fn end_undo_step() {
+    const EM_STOPGROUPTYPING: u32 = WM_USER + 88;
+    unsafe {
+        let size = size_of::<GUITHREADINFO>() as u32;
+        let mut info = GUITHREADINFO { cbSize: size, ..Default::default() };
+        if GetGUIThreadInfo(0, &mut info).is_err() {
+            return;
+        }
+        let mut name = [0u16; 64];
+        let length = GetClassNameW(info.hwndFocus, &mut name) as usize;
+        if String::from_utf16_lossy(&name[..length]).to_lowercase().contains("richedit") {
+            let (none, wait) = ((WPARAM(0), LPARAM(0)), 200);
+            let window = info.hwndFocus;
+            let flags = SMTO_ABORTIFHUNG;
+            SendMessageTimeoutW(window, EM_STOPGROUPTYPING, none.0, none.1, flags, wait, None);
+        }
+    }
 }
 
 /// The keyboard of the window in front. Any German one has Y and Z swapped, others mostly don't.

@@ -15,6 +15,8 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::{BSTR, Interface, Result};
 
+use crate::system;
+
 /// Longest stretch of text checked at once, in UTF-16 units. Visible text is far shorter.
 const MAX_TEXT: i32 = 20_000;
 
@@ -221,12 +223,14 @@ impl Field {
             if range.Select().is_err() || !selection_becomes(pattern, &correction.wrong) {
                 return false;
             }
+            system::end_undo_step();
             let mut keys = typed(&correction.right);
             keys.extend((0..correction.behind).flat_map(|_| press(VK_RIGHT)));
             if SendInput(&keys, size_of::<INPUT>() as i32) != keys.len() as u32 {
                 return false;
             }
             put_caret_back(pattern, correction);
+            system::end_undo_step();
             true
         }
     }
