@@ -363,7 +363,9 @@ fn plain(text: &str) -> String {
 }
 
 /// Types into the focused field while the app corrects it, and takes a correction back.
-fn type_with_corrections(name: &str, reader: &Reader) {
+///
+/// The app remembers what was taken back, so each field needs another word for that.
+fn type_with_corrections(name: &str, (wrong, right): (&str, &str), reader: &Reader) {
     let text = || reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
     let becomes = |wanted: &str| {
         let mut last = String::new();
@@ -383,37 +385,41 @@ fn type_with_corrections(name: &str, reader: &Reader) {
     type_in("could of sent it. ");
     becomes("I received it and could have sent it.");
 
-    type_in("We beleive it ");
-    becomes("I received it and could have sent it. We believe it");
+    type_in(&format!("We {wrong} it "));
+    becomes(&format!("I received it and could have sent it. We {right} it"));
     for _ in 0..12 {
-        if text().contains("beleive") {
+        if text().contains(wrong) {
             break;
         }
         press(&[VK_CONTROL, VIRTUAL_KEY(b'Z' as u16)]);
         std::thread::sleep(Duration::from_millis(150));
     }
-    assert!(text().contains("beleive"), "{:?} after undoing", text());
+    assert!(text().contains(wrong), "{:?} after undoing", text());
     std::thread::sleep(Duration::from_millis(3000));
-    assert!(text().contains("beleive"), "{:?} after a while", text());
+    assert!(text().contains(wrong), "{:?} after a while", text());
 }
 
 #[test]
 fn corrects_while_typing() {
     let _app = run_app("auto", r#"{"auto_correct":true}"#);
     let reader = Reader::new().unwrap();
-    for (name, class) in [("EDIT", w!("EDIT")), ("RichEdit", w!("RICHEDIT50W"))] {
+    let words = [("beleive", "believe"), ("acheive", "achieve")];
+    let classes = [("EDIT", w!("EDIT")), ("RichEdit", w!("RICHEDIT50W"))];
+    for ((name, class), words) in classes.into_iter().zip(words) {
         let _host = Host::new(class, multiline(), "");
         // It takes a moment until the app has read its data and knows the field.
         std::thread::sleep(Duration::from_millis(5000));
-        type_with_corrections(name, &reader);
+        type_with_corrections(name, words, &reader);
     }
-    for (name, tag) in [("auto-area", "textarea"), ("auto-div", "div contenteditable")] {
+    let words = [("percieve", "perceive"), ("decieve", "deceive")];
+    let tags = [("auto-area", "textarea"), ("auto-div", "div contenteditable")];
+    for ((name, tag), words) in tags.into_iter().zip(words) {
         let close = tag.split(' ').next().unwrap();
         let body = format!("<{tag} id=t spellcheck=false></{close}>");
         let _browser = Browser::open(name, &body);
         wait_for("the browser", || reader.focused());
         std::thread::sleep(Duration::from_millis(3000));
-        type_with_corrections(name, &reader);
+        type_with_corrections(name, words, &reader);
     }
 }
 
