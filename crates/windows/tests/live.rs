@@ -403,7 +403,7 @@ fn type_with_corrections(name: &str, (wrong, right): (&str, &str), reader: &Read
 fn corrects_while_typing() {
     let _app = run_app("auto", r#"{"auto_correct":true}"#);
     let reader = Reader::new().unwrap();
-    let words = [("beleive", "believe"), ("acheive", "achieve")];
+    let words = [("beleive", "believe"), ("percieve", "perceive")];
     let classes = [("EDIT", w!("EDIT")), ("RichEdit", w!("RICHEDIT50W"))];
     for ((name, class), words) in classes.into_iter().zip(words) {
         let _host = Host::new(class, multiline(), "");
@@ -411,7 +411,7 @@ fn corrects_while_typing() {
         std::thread::sleep(Duration::from_millis(5000));
         type_with_corrections(name, words, &reader);
     }
-    let words = [("percieve", "perceive"), ("decieve", "deceive")];
+    let words = [("recieve", "receive"), ("definately need", "definitely need")];
     let tags = [("auto-area", "textarea"), ("auto-div", "div contenteditable")];
     for ((name, tag), words) in tags.into_iter().zip(words) {
         let close = tag.split(' ').next().unwrap();
