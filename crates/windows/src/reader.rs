@@ -121,27 +121,30 @@ impl Field {
     /// Finds an issue in the live field. Apps count characters in different ways, so every
     /// candidate is accepted only if it holds exactly the flagged text.
     pub fn locate(&self, issue: &Issue) -> Option<Range> {
+        self.locate_text(issue.start, &issue.text)
+    }
+
+    fn locate_text(&self, start: usize, text: &str) -> Option<Range> {
         let Access::Ranges { visible, .. } = &self.access else {
             return None;
         };
-        let before = &self.text[..byte_index(&self.text, issue.start)];
+        let before = &self.text[..byte_index(&self.text, start)];
         let utf16 = before.encode_utf16().count();
         let line_breaks_as_one = utf16 - before.matches("\r\n").count();
-        let chars = issue.start;
         let mut tried = Vec::new();
-        for offset in [utf16, line_breaks_as_one, chars] {
+        for offset in [utf16, line_breaks_as_one, start] {
             if tried.contains(&offset) {
                 continue;
             }
             tried.push(offset);
-            if let Ok(range) = range_at(visible, offset, issue)
-                && holds(&range, &issue.text)
+            if let Ok(range) = range_at(visible, offset, text)
+                && holds(&range, text)
             {
                 return Some(range);
             }
         }
-        let nth = before.matches(issue.text.as_str()).count();
-        find_nth(visible, &issue.text, nth)
+        let nth = before.matches(text).count();
+        find_nth(visible, text, nth)
     }
 
     /// Where a range is on screen, one rectangle for each line, cut to the visible field.
@@ -206,18 +209,22 @@ impl Field {
         self.knows_positions() && !class.contains("omnibox") && !id.contains("urlbar")
     }
 
-    /// Corrects what was typed just before the caret, and puts the caret back. All keys go out at
-    /// once, so nothing that is typed in the meantime can end up between them.
-    pub fn correct(correction: &Correction) -> bool {
-        let shift = |flags| key(VK_SHIFT, 0, flags);
-        let mut keys: Vec<INPUT> = Vec::new();
-        keys.extend((0..correction.behind).flat_map(|_| press(VK_LEFT)));
-        keys.push(shift(KEYBD_EVENT_FLAGS(0)));
-        keys.extend(correction.wrong.chars().flat_map(|_| press(VK_LEFT)));
-        keys.push(shift(KEYEVENTF_KEYUP));
-        keys.extend(typed(&correction.right));
-        keys.extend((0..correction.behind).flat_map(|_| press(VK_RIGHT)));
-        unsafe { SendInput(&keys, size_of::<INPUT>() as i32) == keys.len() as u32 }
+    /// Corrects what was typed just before the caret, and puts the caret back.
+    pub fn correct(&self, correction: &Correction) -> bool {
+        let Access::Ranges { pattern, .. } = &self.access else {
+            return false;
+        };
+        let Some(range) = self.locate_text(correction.start, &correction.wrong) else {
+            return false;
+        };
+        unsafe {
+            if range.Select().is_err() || !selection_becomes(pattern, &correction.wrong) {
+                return false;
+            }
+            let mut keys = typed(&correction.right);
+            keys.extend((0..correction.behind).flat_map(|_| press(VK_RIGHT)));
+            SendInput(&keys, size_of::<INPUT>() as i32) == keys.len() as u32
+        }
     }
 
     /// True when the person is typing at the very end, where the caret should return to.
@@ -282,9 +289,9 @@ unsafe fn caret_in(pattern: &IUIAutomationTextPattern, visible: &Range) -> Optio
     }
 }
 
-fn range_at(visible: &Range, offset: usize, issue: &Issue) -> Result<Range> {
+fn range_at(visible: &Range, offset: usize, text: &str) -> Result<Range> {
     let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
-    let length = issue.text.encode_utf16().count() as i32;
+    let length = text.encode_utf16().count() as i32;
     unsafe {
         let range = visible.Clone()?;
         range.MoveEndpointByRange(end, visible, start)?;
