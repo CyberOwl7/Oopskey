@@ -44,6 +44,7 @@ const MENU_STARTUP: usize = 6;
 const MENU_QUIT: usize = 7;
 const MENU_GERMAN: usize = 8;
 const MENU_ENGLISH: usize = 9;
+const MENU_AUTO: usize = 10;
 
 struct App {
     main: HWND,
@@ -454,6 +455,8 @@ fn show_menu(window: HWND) {
             let label = HSTRING::from(format!("Check in {}", name.replace('&', "&&")));
             let _ = AppendMenuW(menu, ticked(!settings.is_excluded(&app)), MENU_APP, &label);
         }
+        let auto = ticked(settings.auto_correct);
+        let _ = AppendMenuW(menu, auto, MENU_AUTO, w!("Correct mistakes automatically"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_NEXT, w!("Fix nearest mistake\tCtrl+Alt+O"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, ticked(settings.german), MENU_GERMAN, w!("German"));
@@ -495,6 +498,9 @@ fn show_menu(window: HWND) {
         }
         MENU_ENGLISH => {
             with_app(|app| app.change_settings(|s| s.english = !s.english));
+        }
+        MENU_AUTO => {
+            with_app(|app| app.change_settings(|s| s.auto_correct = !s.auto_correct));
         }
         MENU_UNSURE => {
             with_app(|app| {

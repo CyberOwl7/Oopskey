@@ -11,7 +11,8 @@ use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, GetLastInputInfo, LASTINPUTINFO,
+    GetAsyncKeyState, GetKeyboardLayout, GetLastInputInfo, LASTINPUTINFO, VK_CONTROL, VK_LBUTTON,
+    VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
@@ -50,6 +51,13 @@ pub fn since_last_input() -> Duration {
         let _ = GetLastInputInfo(&mut info);
         Duration::from_millis(GetTickCount().wrapping_sub(info.dwTime) as u64)
     }
+}
+
+/// Whether a key is held that would change what other keys do, or a button of the mouse.
+pub fn holds_modifier() -> bool {
+    [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_LBUTTON, VK_RBUTTON]
+        .iter()
+        .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
 }
 
 /// The keyboard of the window in front. Any German one has Y and Z swapped, others mostly don't.

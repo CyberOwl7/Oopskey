@@ -1,10 +1,11 @@
 //! The worker thread: follows the focused field, checks it and publishes what to mark.
 
+use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use oopskey_core::{Checker, Issue, Settings, Store};
+use oopskey_core::{AutoCorrect, Checker, Issue, Made, Settings, Store};
 use windows::Win32::Foundation::RECT;
 
 use crate::reader::{Field, Range, Reader};
@@ -16,6 +17,11 @@ const IDLE_AFTER: Duration = Duration::from_millis(1800);
 const IDLE_TICK: Duration = Duration::from_millis(1000);
 /// The word at the caret is left alone until typing pauses this long.
 const PAUSE: Duration = Duration::from_millis(1200);
+
+/// Automatic corrections wait for a break this long, so that they never meet the next key.
+const BREATH: Duration = Duration::from_millis(250);
+/// How long an app may take to show a correction.
+const ARRIVAL: Duration = Duration::from_millis(1500);
 
 pub enum Command {
     Fix { generation: u64, index: usize, replacement: String },
@@ -60,6 +66,11 @@ pub struct Watcher {
     generation: u64,
     text_changed: Instant,
     last_look: Instant,
+    auto: AutoCorrect,
+    /// The last correction and when it was made, until the field shows it.
+    expected: Option<(Made, Instant)>,
+    /// Windows where a correction went wrong. They get no more.
+    unsuited: HashSet<isize>,
     window: isize,
     app: String,
 }
@@ -87,6 +98,9 @@ impl Watcher {
             generation: 0,
             text_changed: Instant::now(),
             last_look: Instant::now(),
+            auto: AutoCorrect::default(),
+            expected: None,
+            unsuited: HashSet::new(),
             window: 0,
             app: String::new(),
         };
@@ -156,6 +170,10 @@ impl Watcher {
         let same_field =
             self.field.as_ref().is_some_and(|old| self.reader.is_same_field(old, &field));
         let same_text = same_field && self.field.as_ref().is_some_and(|old| old.text == field.text);
+        if !same_field {
+            self.auto.enter(&field.text);
+            self.expected = None;
+        }
         if !same_text {
             if same_field {
                 self.text_changed = Instant::now();
@@ -171,7 +189,47 @@ impl Watcher {
             self.generation += 1;
         }
         self.publish(&field);
+        self.auto_correct(&field);
         self.field = Some(field);
+    }
+
+    /// Corrects a certain mistake that was just typed, if the person wants that and pauses.
+    fn auto_correct(&mut self, field: &Field) {
+        if let Some((made, since)) = &self.expected {
+            if !field.text.contains(&made.after) {
+                // The app may need a moment.
+                if since.elapsed() < ARRIVAL {
+                    return;
+                }
+                // If it is as before, it was taken back. Anything else went wrong.
+                if !field.text.contains(&made.before) {
+                    self.unsuited.insert(self.window);
+                }
+            }
+            self.expected = None;
+        }
+        self.auto.follow(&field.text);
+        let is_wanted = self.settings.auto_correct && !self.unsuited.contains(&self.window);
+        let is_pause = || system::since_last_input() >= BREATH && !system::holds_modifier();
+        let Some(caret) = field.caret.filter(|_| is_wanted && !field.has_selection) else {
+            return;
+        };
+        if !is_pause() || !field.is_for_prose() {
+            return;
+        }
+        let Some(correction) = self.auto.next(&mut self.checker, caret) else {
+            return;
+        };
+        // Looking for it took a moment, so make sure that everything is still the same.
+        let is_same = |now: Field| {
+            now.text == field.text
+                && now.caret == field.caret
+                && !now.has_selection
+                && self.reader.is_same_field(&now, field)
+        };
+        if self.reader.focused().is_some_and(is_same) && is_pause() && Field::correct(&correction) {
+            self.expected = Some((self.auto.made(correction), Instant::now()));
+        }
     }
 
     fn publish(&self, field: &Field) {

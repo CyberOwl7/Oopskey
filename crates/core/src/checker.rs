@@ -3,12 +3,10 @@ use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flickwort_engine::FixKind;
+use flickwort_engine::{FixKind, Mistake};
 
 use crate::Settings;
 use crate::engine::{Engines, Language, Layout};
-use crate::phrases::{Found, Phrases};
-use crate::rules;
 
 /// Lines remembered between checks, so that typing re-checks only the line being edited.
 const CACHE_LINES: usize = 2000;
@@ -64,13 +62,14 @@ impl Issue {
 struct Finding {
     issue: Issue,
     is_certain: bool,
+    /// It is also clear what was meant.
+    is_sure: bool,
     /// The only thing wrong is a small letter at the start of the line.
     is_line_start: bool,
 }
 
 pub struct Checker {
     engines: Engines,
-    phrases: Phrases,
     languages: Vec<Language>,
     show_unsure: bool,
     /// What was found in a line, for the language that the whole text is most likely in.
@@ -83,7 +82,6 @@ impl Checker {
     pub fn new(settings: &Settings, layout: Layout) -> Self {
         let mut checker = Self {
             engines: Engines::load(layout),
-            phrases: Phrases::load(),
             languages: Vec::new(),
             show_unsure: false,
             cache: HashMap::new(),
@@ -154,6 +152,51 @@ impl Checker {
         out
     }
 
+    /// What to correct without asking in a line that is still being typed. It ends with the space or
+    /// the mark behind the last finished word.
+    pub(crate) fn sure_issues(&self, line: &str) -> Vec<Issue> {
+        let Some(language) = self.language_of(line).filter(|_| line.len() <= LONGEST_LINE) else {
+            return Vec::new();
+        };
+        let mut languages = self.languages.clone();
+        languages.sort_by_key(|l| *l != language);
+        let mut certain = self.engines.mend(&languages, line);
+        certain.extend(self.engines.sure_spellings(&languages, line));
+        let is_english = self.language_of_line(&languages, line) == Language::English;
+        let last_word = line.trim_end().rfind(char::is_whitespace).unwrap_or(0);
+        let is_certain = |issue: &Issue| {
+            let start = line.char_indices().nth(issue.start).map_or(line.len(), |(at, _)| at);
+            let range = start..start + issue.text.len();
+            certain
+                .iter()
+                .any(|(wrong, right)| *wrong == range && *right == issue.fixes[0].replacement)
+        };
+        let last_word = line[..last_word].chars().count();
+        let found = self.check_line(language, line).into_iter().filter(|found| {
+            let issue = &found.issue;
+            // Whether another word fits the sentence is only clear once it goes on.
+            let is_sure = found.is_sure && issue.end <= last_word;
+            let Some(fix) = issue.fixes.first() else { return false };
+            let is_slip = issue.kind == Kind::Grammar
+                || is_slip(&issue.text, &fix.replacement)
+                    && if is_english {
+                        // a name, most likely
+                        !issue.text.starts_with(char::is_uppercase)
+                    } else {
+                        // a rare form of the word, most likely
+                        issue.text.chars().next_back() == fix.replacement.chars().next_back()
+                    };
+            // Small letters can be a choice, but hardly this one.
+            let is_capital = issue.text.to_lowercase() == fix.replacement.to_lowercase();
+            let is_i = issue.text == "i" && fix.replacement == "I" && found.is_certain;
+            is_i || is_slip
+                && !is_capital
+                && (is_sure || is_certain(issue))
+                && !self.is_accepted(issue)
+        });
+        found.map(|found| found.issue).collect()
+    }
+
     /// The language that has more of the words. `None` if no language is turned on.
     fn language_of(&self, text: &str) -> Option<Language> {
         let words: Vec<&str> =
@@ -161,6 +204,15 @@ impl Checker {
         let known =
             |language: Language| words.iter().filter(|w| self.engines.knows(language, w)).count();
         self.languages.iter().copied().rev().max_by_key(|l| known(*l))
+    }
+
+    /// The language that has more of the words in `line`, or the first one if that says nothing.
+    fn language_of_line(&self, languages: &[Language], line: &str) -> Language {
+        let words = line.split(|c: char| !c.is_alphabetic()).filter(|w| w.len() > 1);
+        let words: Vec<&str> = words.collect();
+        let known = |language| words.iter().filter(|w| self.engines.knows(language, w)).count();
+        let best = languages.iter().rev().max_by_key(|language| known(**language));
+        *best.expect("a language is turned on")
     }
 
     fn is_accepted(&self, issue: &Issue) -> bool {
@@ -212,13 +264,7 @@ impl Checker {
         let mut languages = self.languages.clone();
         languages.sort_by_key(|l| *l != language);
 
-        let mut known = self.phrases.find(line);
-        for rule in rules::find(line, &|word| self.engines.knows(Language::German, word)) {
-            if known.iter().all(|other| !overlap(&other.range, &rule.range)) {
-                known.push(rule);
-            }
-        }
-        known.sort_by_key(|found| found.range.start);
+        let known = self.engines.mistakes(self.language_of_line(&languages, line), line);
         // The network understands the rest of the sentence better without these mistakes.
         let mut patched = Patched::new(line, known);
         let original = line;
@@ -280,11 +326,17 @@ impl Checker {
             let issue = issue(original, &range, kind, message, replacements);
             // An unknown word is worth a mark even if it isn't clear which one was meant.
             let is_certain = (fix.is_certain || is_spelling) && !is_pause;
-            found.push((range, Finding { issue, is_certain, is_line_start }));
+            let is_sure = fix.is_certain && is_spelling;
+            found.push((range, Finding { issue, is_certain, is_sure, is_line_start }));
         }
-        for Patch { found: Found { range, right, reason }, .. } in patched.patches {
-            let issue = issue(original, &range, Kind::Grammar, reason.to_owned(), vec![right]);
-            found.push((range, Finding { issue, is_certain: true, is_line_start: false }));
+        for Patch { found: Mistake { range, right, reason }, .. } in patched.patches {
+            let message = match reason {
+                "" => message_for_mistake(&original[range.clone()], &right),
+                _ => reason.to_owned(),
+            };
+            let issue = issue(original, &range, Kind::Grammar, message, vec![right]);
+            let finding = Finding { issue, is_certain: true, is_sure: false, is_line_start: false };
+            found.push((range, finding));
         }
         found.sort_by_key(|(range, _)| (range.start, range.end));
         let mut end = 0;
@@ -317,14 +369,14 @@ struct Patched {
 }
 
 struct Patch {
-    found: Found,
+    found: Mistake,
     /// Where the fix is in the new text.
     range: Range<usize>,
 }
 
 impl Patched {
     /// The mistakes must be in order.
-    fn new(line: &str, known: Vec<Found>) -> Self {
+    fn new(line: &str, known: Vec<Mistake>) -> Self {
         let mut text = String::new();
         let mut patches: Vec<Patch> = Vec::new();
         let mut end = 0;
@@ -400,6 +452,20 @@ fn issue(
     Issue { start, end, kind, message, fixes: fixes.collect(), text }
 }
 
+/// Whether somebody who meant `right` may have typed `wrong`. Rare and foreign words, which the word
+/// lists don't have, are further from what is offered for them.
+fn is_slip(wrong: &str, right: &str) -> bool {
+    let is_native = |c: char| c.is_ascii() || "äöüÄÖÜß’".contains(c);
+    let (a, b): (Vec<char>, Vec<char>) =
+        (wrong.to_lowercase().chars().collect(), right.to_lowercase().chars().collect());
+    let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[start..], &b[start..]);
+    let end = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[..a.len() - end], &b[..b.len() - end]);
+    let is_swapped = a.len() == 2 && b.len() == 2 && a[0] == b[1] && a[1] == b[0];
+    wrong.chars().all(is_native) && (a.len() <= 1 && b.len() <= 1 || is_swapped)
+}
+
 /// Something that is only missing has no place to underline. Then the word before it is marked
 /// too, or the one behind it at the start of a line.
 fn with_neighbor<'a>(
@@ -445,6 +511,24 @@ fn message(kind: FixKind, wrong: &str, right: &str) -> String {
         FixKind::Marks if commas(right) > commas(wrong) => "A comma is missing",
         FixKind::Marks if commas(right) < commas(wrong) => "The comma is too much",
         FixKind::Marks => "Punctuation or spacing",
+    };
+    text.to_owned()
+}
+
+fn message_for_mistake(wrong: &str, right: &str) -> String {
+    let joined = |s: &str| s.to_lowercase().replace([' ', '-', '\'', '’'], "");
+    let text = if wrong.to_lowercase() == right.to_lowercase() {
+        return message(FixKind::Marks, wrong, right);
+    } else if joined(wrong) != joined(right) {
+        "Another word or form fits here"
+    } else if right.contains(['\'', '’']) {
+        "The apostrophe is missing"
+    } else if right.contains('-') {
+        "Written with a hyphen"
+    } else if wrong.contains(' ') && !right.contains(' ') {
+        "Written as one word"
+    } else {
+        "Written as separate words"
     };
     text.to_owned()
 }

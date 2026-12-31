@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use oopskey_core::Issue;
+use oopskey_core::{Correction, Issue};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, SAFEARRAY,
@@ -32,6 +32,8 @@ pub struct Field {
     pub text: String,
     /// Where the caret is in `text`, in `char`s.
     pub caret: Option<usize>,
+    /// Whether some of the text is selected. Then the next key replaces it.
+    pub has_selection: bool,
     access: Access,
 }
 
@@ -92,9 +94,12 @@ impl Field {
                 }
                 let visible = visible_range(&pattern).unwrap_or(document);
                 let text = string(visible.GetText(MAX_TEXT).ok()?);
-                let caret = caret_in(&pattern, &visible);
+                let (caret, has_selection) = match caret_in(&pattern, &visible) {
+                    Some((caret, has_selection)) => (Some(caret), has_selection),
+                    None => (None, false),
+                };
                 let access = Access::Ranges { pattern, visible };
-                return Some(Self { element, bounds, text, caret, access });
+                return Some(Self { element, bounds, text, caret, has_selection, access });
             }
             let value = value?;
             if element.CurrentControlType().ok()? != UIA_EditControlTypeId {
@@ -104,7 +109,8 @@ impl Field {
             if text.len() > MAX_TEXT as usize {
                 return None;
             }
-            Some(Self { element, bounds, text, caret: None, access: Access::Value(value) })
+            let access = Access::Value(value);
+            Some(Self { element, bounds, text, caret: None, has_selection: false, access })
         }
     }
 
@@ -190,6 +196,30 @@ impl Field {
         }
     }
 
+    /// Whether text can be corrected here while it is typed. An address bar completes what is
+    /// typed, and what is in it is hardly ever a sentence.
+    pub fn is_for_prose(&self) -> bool {
+        let name = |name: Result<BSTR>| name.map(string).unwrap_or_default().to_lowercase();
+        let (class, id) = unsafe {
+            (name(self.element.CurrentClassName()), name(self.element.CurrentAutomationId()))
+        };
+        self.knows_positions() && !class.contains("omnibox") && !id.contains("urlbar")
+    }
+
+    /// Corrects what was typed just before the caret, and puts the caret back. All keys go out at
+    /// once, so nothing that is typed in the meantime can end up between them.
+    pub fn correct(correction: &Correction) -> bool {
+        let shift = |flags| key(VK_SHIFT, 0, flags);
+        let mut keys: Vec<INPUT> = Vec::new();
+        keys.extend((0..correction.behind).flat_map(|_| press(VK_LEFT)));
+        keys.push(shift(KEYBD_EVENT_FLAGS(0)));
+        keys.extend(correction.wrong.chars().flat_map(|_| press(VK_LEFT)));
+        keys.push(shift(KEYEVENTF_KEYUP));
+        keys.extend(typed(&correction.right));
+        keys.extend((0..correction.behind).flat_map(|_| press(VK_RIGHT)));
+        unsafe { SendInput(&keys, size_of::<INPUT>() as i32) == keys.len() as u32 }
+    }
+
     /// True when the person is typing at the very end, where the caret should return to.
     unsafe fn caret_is_at_end(&self, pattern: &IUIAutomationTextPattern, visible: &Range) -> bool {
         let Ok(document) = (unsafe { pattern.DocumentRange() }) else {
@@ -235,7 +265,8 @@ unsafe fn visible_range(pattern: &IUIAutomationTextPattern) -> Option<Range> {
     }
 }
 
-unsafe fn caret_in(pattern: &IUIAutomationTextPattern, visible: &Range) -> Option<usize> {
+/// Where the caret is, and whether something is selected.
+unsafe fn caret_in(pattern: &IUIAutomationTextPattern, visible: &Range) -> Option<(usize, bool)> {
     let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
     unsafe {
         let selection = pattern.GetSelection().ok()?.GetElement(0).ok()?;
@@ -246,7 +277,8 @@ unsafe fn caret_in(pattern: &IUIAutomationTextPattern, visible: &Range) -> Optio
         }
         let before = visible.Clone().ok()?;
         before.MoveEndpointByRange(end, &selection, end).ok()?;
-        Some(string(before.GetText(MAX_TEXT).ok()?).chars().count())
+        let has_selection = selection.CompareEndpoints(start, &selection, end).ok()? != 0;
+        Some((string(before.GetText(MAX_TEXT).ok()?).chars().count(), has_selection))
     }
 }
 

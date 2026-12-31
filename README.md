@@ -8,6 +8,7 @@ Start `oopskey.exe`. It has no window, only an icon in the tray. Mistakes in the
 
 - Rest the mouse on an underline to see suggestions, and click one to apply it.
 - Or press **Ctrl+Alt+O** to open the mistake nearest the caret, then a number key to pick. Press it again for the mistake before that one, or Esc to close.
+- To have mistakes corrected while you type, click the tray icon and turn on "Correct mistakes automatically". It is off at first. It changes only what is certainly wrong and was just typed, when you pause for a moment. Ctrl+Z takes a correction back, and then that word stays as you wrote it. Everything else is still underlined.
 - Click the tray icon to pause, to leave one app alone, to turn German or English off, to see unsure suggestions too, to edit your dictionary, or to start Oopskey with Windows.
 
 Some fields don't say where their words are on screen. Those get a red badge in the corner instead of underlines.
@@ -32,8 +33,8 @@ It saves three files in `%APPDATA%\Oopskey`: `settings.json`, `dictionary.txt` (
 
 | Part | What it does |
 | --- | --- |
-| `vendor/flickwort` | [Flickwort](https://github.com/CyberOwl7/Flickwort) as a submodule. Its engine reads whole sentences with a small neural network that runs on the processor. |
-| `crates/core` | Turns what the engine finds into issues for a text field, and adds rules and a list of phrases for what the network overlooks. Works on any system. |
+| `vendor/flickwort` | [Flickwort](https://github.com/CyberOwl7/Flickwort) as a submodule. Its engine reads whole sentences with a small neural network that runs on the processor, and looks up mistakes that are known word by word. All correction data is there. |
+| `crates/core` | Turns what the engine finds into issues for a text field, and decides what to correct automatically. Works on any system. |
 | `crates/windows` | Reading fields, underlines, suggestions and the tray icon. |
 
 ```
@@ -43,8 +44,8 @@ cargo test --release -p oopskey -- --test-threads=1  # real text boxes and Edge,
 cargo build --profile dist -p oopskey                # target/dist/oopskey.exe
 ```
 
-To get the newest engine and networks from Flickwort, run `git submodule update --remote vendor/flickwort`, run the tests, and commit.
+All correction data is in Flickwort, so that both apps learn from each other. To add a mistake, put it in Flickwort's `tools/known_mistakes_<code>.tsv`. Dependabot looks for news in Flickwort every day and opens a pull request here. To do it by hand, run `git submodule update --remote vendor/flickwort`, run the tests, and commit.
 
 ## License
 
-[GPL 3.0](LICENSE), like Flickwort, whose German word list is made from igerman98, which is under the GPL. [THIRD-PARTY.md](THIRD-PARTY.md) names everything that comes from others, such as the word data and the phrases from [Harper](https://github.com/Automattic/harper).
+[GPL 3.0](LICENSE), like Flickwort, whose German word list is made from igerman98, which is under the GPL. [THIRD-PARTY.md](THIRD-PARTY.md) names everything that comes from others, such as the word data and the known mistakes from [LanguageTool](https://github.com/languagetool-org/languagetool) and [Harper](https://github.com/Automattic/harper).

@@ -13,6 +13,9 @@ pub struct Settings {
     /// Also show changes that are only likely to be right.
     #[serde(default)]
     pub unsure_suggestions: bool,
+    /// Correct certain mistakes while typing, without asking.
+    #[serde(default)]
+    pub auto_correct: bool,
     /// Program file names that Oopskey leaves alone.
     #[serde(default = "default_excluded")]
     pub excluded_apps: Vec<String>,
@@ -50,6 +53,7 @@ impl Default for Settings {
             german: true,
             english: true,
             unsure_suggestions: false,
+            auto_correct: false,
             excluded_apps: default_excluded(),
         }
     }
