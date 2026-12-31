@@ -2,6 +2,7 @@
 #![cfg(windows)]
 
 pub mod app;
+mod beckon;
 mod canvas;
 mod overlay;
 mod popup;

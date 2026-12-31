@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use oopskey_core::{AutoCorrect, Checker, Issue, Made, Settings, Store};
 use windows::Win32::Foundation::RECT;
 
+use crate::beckon::{self, Answer};
 use crate::reader::{Field, Range, Reader};
 use crate::system;
 
@@ -20,6 +21,8 @@ const PAUSE: Duration = Duration::from_millis(1200);
 
 /// Automatic corrections wait for a break this long, so that they never meet the next key.
 const BREATH: Duration = Duration::from_millis(250);
+/// How long an answer about the window in front counts. A game may go full screen later.
+const GAME_CHECK: Duration = Duration::from_secs(2);
 /// How long an app may take to show a correction.
 const ARRIVAL: Duration = Duration::from_millis(1500);
 
@@ -73,6 +76,9 @@ pub struct Watcher {
     unsuited: HashSet<isize>,
     window: isize,
     app: String,
+    is_game: bool,
+    /// When Beckon last answered about this window.
+    game_asked: Option<Instant>,
 }
 
 impl Watcher {
@@ -103,6 +109,8 @@ impl Watcher {
             unsuited: HashSet::new(),
             window: 0,
             app: String::new(),
+            is_game: false,
+            game_asked: None,
         };
         loop {
             match commands.recv_timeout(TICK) {
@@ -156,11 +164,14 @@ impl Watcher {
         }
         if window != self.window {
             self.window = window;
+            self.is_game = false;
+            self.game_asked = None;
             self.app = system::program_name(process).unwrap_or_default();
             // The dictionary may have been edited by hand in the meantime.
             self.checker.set_words(self.store.words());
         }
-        if self.paused || self.settings.is_excluded(&self.app) {
+        // The game comes last: Beckon is only asked when the answer matters.
+        if self.paused || self.settings.is_excluded(&self.app) || self.is_in_game() {
             return self.clear();
         }
         let Some(field) = self.reader.focused() else {
@@ -191,6 +202,22 @@ impl Watcher {
         self.publish(&field);
         self.auto_correct(&field);
         self.field = Some(field);
+    }
+
+    /// Whether the window in front is a game, in which Oopskey keeps still.
+    fn is_in_game(&mut self) -> bool {
+        if !self.settings.pause_in_games {
+            return false;
+        }
+        if self.game_asked.is_none_or(|asked| asked.elapsed() > GAME_CHECK) {
+            // While Beckon is busy, the last answer stands and the next look asks again.
+            let answer = beckon::ask(self.window);
+            if answer != Answer::Busy {
+                self.is_game = answer == Answer::Game;
+                self.game_asked = Some(Instant::now());
+            }
+        }
+        self.is_game
     }
 
     /// Corrects a certain mistake that was just typed, if the person wants that and pauses.

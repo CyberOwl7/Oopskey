@@ -23,11 +23,14 @@ Start Oopskey. It has no window, only an icon in the tray. Mistakes in the text 
 - To have mistakes corrected while you type, click the tray icon and turn on "Correct mistakes automatically". It is off at first. It changes only what is certainly wrong and was just typed, when you pause for a moment. Ctrl+Z takes a correction back, and then that word stays as you wrote it. Everything else is still underlined.
 - Click the tray icon to pause, to leave one app alone, to turn German or English off, to see unsure suggestions too, to edit your dictionary, or to start Oopskey with Windows.
 
+If you use [Beckon](https://github.com/CyberOwl7/Beckon), Oopskey pauses by itself while a game that Beckon recognizes is in front: it reads, marks and corrects nothing there. It goes on as soon as you switch to another window. "Pause in games" in the tray menu turns this off. The entry is only there while Beckon runs, and Oopskey works the same without it. The two talk through a window message on your PC, never over a network.
+
 Some fields don't say where their words are on screen. Those get a red badge in the corner instead of underlines.
 
 ## What it leaves alone
 
 - Password fields and read-only text.
+- Games, when Beckon is running.
 - Terminals and password managers. The list is in `settings.json`.
 - Links, paths, file names, @names, #tags and code-like words.
 - Lines that are mostly neither German nor English.
