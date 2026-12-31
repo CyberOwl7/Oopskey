@@ -47,4 +47,4 @@ To get the newest engine and networks from Flickwort, run `git submodule update 
 
 ## License
 
-[GPL 3.0](LICENSE), like Flickwort. Its German word list is made from igerman98, which is under the GPL. The other [sources of the word data](https://github.com/CyberOwl7/Flickwort/tree/main/app/src/main/assets/licenses) are listed there. Most of `crates/core/data/phrases_en.tsv` was converted from the rules of [Harper](https://github.com/Automattic/harper), Copyright Automattic, under the [Apache License 2.0](vendor/flickwort/app/src/main/assets/licenses/apache.txt).
+[GPL 3.0](LICENSE), like Flickwort, whose German word list is made from igerman98, which is under the GPL. [THIRD-PARTY.md](THIRD-PARTY.md) names everything that comes from others, such as the word data and the phrases from [Harper](https://github.com/Automattic/harper).
