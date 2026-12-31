@@ -368,7 +368,7 @@ unsafe fn place(visible: &Range, at: usize) -> Option<Range> {
 
 /// Browsers move the selection a moment after they are asked to.
 unsafe fn selection_becomes(pattern: &IUIAutomationTextPattern, text: &str) -> bool {
-    for _ in 0..15 {
+    for _ in 0..30 {
         let selected = unsafe { pattern.GetSelection().and_then(|s| s.GetElement(0)) };
         if selected.is_ok_and(|range| holds(&range, text)) {
             return true;
