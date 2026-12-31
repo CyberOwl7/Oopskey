@@ -387,14 +387,16 @@ fn type_with_corrections(name: &str, (wrong, right): (&str, &str), reader: &Read
 
     type_in(&format!("We {wrong} it "));
     becomes(&format!("I received it and could have sent it. We {right} it"));
+    let mut steps = Vec::new();
     for _ in 0..12 {
+        press(&[VK_CONTROL, VIRTUAL_KEY(b'Z' as u16)]);
+        std::thread::sleep(Duration::from_millis(300));
+        steps.push(text());
         if text().contains(wrong) {
             break;
         }
-        press(&[VK_CONTROL, VIRTUAL_KEY(b'Z' as u16)]);
-        std::thread::sleep(Duration::from_millis(150));
     }
-    assert!(text().contains(wrong), "{:?} after undoing", text());
+    assert!(text().contains(wrong), "undoing in {name} led to {steps:?}");
     std::thread::sleep(Duration::from_millis(3000));
     assert!(text().contains(wrong), "{:?} after a while", text());
 }
