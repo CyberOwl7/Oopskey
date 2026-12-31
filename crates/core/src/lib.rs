@@ -1,0 +1,11 @@
+//! Checks German and English text. It has no platform code and no network code.
+
+mod autocorrect;
+mod checker;
+mod engine;
+mod settings;
+
+pub use autocorrect::{AutoCorrect, Correction, Made};
+pub use checker::{Checker, Fix, Issue, Kind};
+pub use engine::Layout;
+pub use settings::{Settings, Store};
