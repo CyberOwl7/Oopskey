@@ -1,3 +1,65 @@
 # Oopskey
 
-Spelling and grammar checking for everything you type on Windows. It runs entirely on your PC and never connects to the internet.
+Spelling and grammar checking for everything you type on Windows, in German and English. It runs entirely on your PC and never connects to the internet.
+
+## Getting it
+
+You need Windows 10 or 11 with
+
+- [Git](https://git-scm.com/download/win),
+- [Rust](https://rustup.rs), and
+- the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++". The Rust installer offers them.
+
+Clone this repository and run `scripts\Install Oopskey.cmd`, with a double-click or as a task in [RepoDeck](https://github.com/CyberOwl7/repodeck), where it is also behind the Deploy button. It builds Oopskey, puts it in `%LOCALAPPDATA%\Programs\Oopskey` and the start menu, and starts it. Run it again after a pull to update. Only building needs the internet, Oopskey itself never does.
+
+To remove Oopskey, turn off "Start with Windows" in the tray menu, quit it, and delete that folder and the start menu entry.
+
+## Using it
+
+Start Oopskey. It has no window, only an icon in the tray. Mistakes in the text field you are typing in get an underline: a red wave for spelling, a blue line for grammar.
+
+- Rest the mouse on an underline to see suggestions, and click one to apply it.
+- Or press **Ctrl+Alt+O** to open the mistake nearest the caret, then a number key to pick. Press it again for the mistake before that one, or Esc to close.
+- To have mistakes corrected while you type, click the tray icon and turn on "Correct mistakes automatically". It is off at first. It changes only what is certainly wrong and was just typed, when you pause for a moment. Ctrl+Z takes a correction back, and then that word stays as you wrote it. Everything else is still underlined.
+- Click the tray icon to pause, to leave one app alone, to turn German or English off, to see unsure suggestions too, to edit your dictionary, or to start Oopskey with Windows.
+
+Some fields don't say where their words are on screen. Those get a red badge in the corner instead of underlines.
+
+## What it leaves alone
+
+- Password fields and read-only text.
+- Terminals and password managers. The list is in `settings.json`.
+- Links, paths, file names, @names, #tags and code-like words.
+- Lines that are mostly neither German nor English.
+- Small letters at the start, missing commas and missing periods in quick chat messages. "Also show unsure suggestions" in the tray menu brings the commas back.
+
+Windows does not let a normal program read the windows of a program that runs as administrator, so those are not checked. The same goes for apps that draw their own text without telling Windows about it, such as Google Docs and most games.
+
+## Privacy
+
+Oopskey reads the focused field through UI Automation, the Windows interface for screen readers. It does not record keystrokes, and it keeps the text only in memory. The build fails if the program links any Windows networking library.
+
+It saves three files in `%APPDATA%\Oopskey`: `settings.json`, `dictionary.txt` (your words) and `ignored.txt` (what you chose to ignore).
+
+## How it is built
+
+| Part | What it does |
+| --- | --- |
+| `vendor/flickwort` | [Flickwort](https://github.com/CyberOwl7/Flickwort) as a submodule. Its engine reads whole sentences with a small neural network that runs on the processor, and looks up mistakes that are known word by word. All correction data is there. |
+| `crates/core` | Turns what the engine finds into issues for a text field, and decides what to correct automatically. Works on any system. |
+| `crates/windows` | Reading fields, underlines, suggestions and the tray icon. |
+
+```
+git clone --recurse-submodules https://github.com/CyberOwl7/Oopskey
+cargo test --release                                 # the checker, on any system
+cargo test --release -p oopskey -- --test-threads=1  # real text boxes and Edge, on a Windows desktop
+cargo build --profile dist -p oopskey                # target/dist/oopskey.exe
+```
+
+The scripts in `scripts` do the same with a double-click: `Build Oopskey`, `Test Oopskey` and `Install Oopskey`. They also get the submodule.
+
+All correction data is in Flickwort, so that both apps learn from each other. To add a mistake, put it in Flickwort's `tools/known_mistakes_<code>.tsv`. Dependabot looks for news in Flickwort every day and opens a pull request here. To do it by hand, run `git submodule update --remote vendor/flickwort`, run the tests, and commit.
+
+## License
+
+[GPL 3.0](LICENSE), like Flickwort, whose German word list is made from igerman98, which is under the GPL. [THIRD-PARTY.md](THIRD-PARTY.md) names everything that comes from others, such as the word data and the known mistakes from [LanguageTool](https://github.com/languagetool-org/languagetool) and [Harper](https://github.com/Automattic/harper).

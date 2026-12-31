@@ -1,0 +1,452 @@
+//! Runs against real Windows controls and a real browser, so it needs a signed-in desktop.
+//! Run with `--test-threads=1`, because only one window can have the focus.
+#![cfg(windows)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+use oopskey::reader::{Field, Reader};
+use oopskey_core::{Checker, Layout, Settings};
+use windows::Win32::Foundation::*;
+use windows::Win32::System::LibraryLoader::LoadLibraryW;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, w};
+
+const WRONG: &str = "I recieved teh package.\r\nIch fahre mit den Auto.";
+const RIGHT: &str = "I received the package.\r\nIch fahre mit dem Auto.";
+
+/// Waits until `f` gives an answer.
+fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(answer) = f() {
+            return answer;
+        }
+        assert!(start.elapsed() < Duration::from_secs(40), "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn checker() -> Checker {
+    Checker::new(&Settings::default(), Layout::Qwertz)
+}
+
+fn same(a: &str, b: &str) -> bool {
+    let plain = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n").trim_end().to_owned();
+    plain(a) == plain(b)
+}
+
+/// A window with one focused text control, on a thread of its own.
+struct Host(isize);
+
+impl Host {
+    fn new(class: PCWSTR, style: i32, text: &str) -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (class, text) = (class.0 as usize, HSTRING::from(text));
+        std::thread::spawn(move || unsafe {
+            let _ = LoadLibraryW(w!("Msftedit.dll"));
+            let window = CreateWindowExW(
+                WS_EX_TOPMOST,
+                PCWSTR(class as *const u16),
+                &text,
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE | WINDOW_STYLE(style as u32),
+                100,
+                100,
+                600,
+                300,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            // Windows lets a program take the focus only after input. In a window that already has
+            // it, this key would open the menu instead.
+            if GetForegroundWindow() != window {
+                tap(VK_MENU);
+                let _ = SetForegroundWindow(window);
+            }
+            let _ = SetFocus(Some(window));
+            sender.send(window.0 as isize).unwrap();
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        });
+        let host = Self(receiver.recv().unwrap());
+        wait_for("the test window to get the focus", || unsafe {
+            let mut info =
+                GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            GetGUIThreadInfo(0, &mut info).ok()?;
+            let is_ready = info.hwndFocus == host.window() && info.flags.0 & GUI_INMENUMODE.0 == 0;
+            is_ready.then_some(())
+        });
+        host
+    }
+
+    fn window(&self) -> HWND {
+        HWND(self.0 as *mut _)
+    }
+
+    fn text(&self) -> String {
+        let mut buffer = [0u16; 1000];
+        let length = unsafe { GetWindowTextW(self.window(), &mut buffer) };
+        String::from_utf16_lossy(&buffer[..length as usize])
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PostMessageW(Some(self.window()), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn tap(key: VIRTUAL_KEY) {
+    press(&[key]);
+}
+
+/// Presses the keys together.
+fn press(keys: &[VIRTUAL_KEY]) {
+    let event = |key: VIRTUAL_KEY, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } },
+    };
+    let down = keys.iter().map(|&k| event(k, KEYBD_EVENT_FLAGS(0)));
+    let up = keys.iter().rev().map(|&k| event(k, KEYEVENTF_KEYUP));
+    let all: Vec<INPUT> = down.chain(up).collect();
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
+}
+
+/// Finds, locates and fixes everything in the focused field, one mistake at a time.
+fn fix_all(reader: &Reader) {
+    let mut checker = checker();
+    let field = wait_for("a field with text", || reader.focused().filter(|f| !f.text.is_empty()));
+    let count = checker.check(&field.text).len();
+    assert_eq!(count, 3, "{:?}", field.text);
+    for left in (1..=count).rev() {
+        let field = wait_for("the previous fix to arrive", || {
+            reader.focused().filter(|f| checker.check(&f.text).len() == left)
+        });
+        let issue = checker.check(&field.text).remove(0);
+        let range = field.locate(&issue).expect("the word was not found in the field");
+        assert_ne!(field.rects(&range), [], "{issue:?} is not on screen");
+        assert!(field.apply(&issue, Some(&range), &issue.fixes[0].replacement), "{issue:?}");
+    }
+}
+
+fn multiline() -> i32 {
+    ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL
+}
+
+#[test]
+fn fixes_a_plain_text_box() {
+    let host = Host::new(w!("EDIT"), multiline(), WRONG);
+    fix_all(&Reader::new().unwrap());
+    wait_for("the fixed text", || same(&host.text(), RIGHT).then_some(()));
+}
+
+#[test]
+fn fixes_a_rich_text_box() {
+    let host = Host::new(w!("RICHEDIT50W"), multiline(), WRONG);
+    fix_all(&Reader::new().unwrap());
+    wait_for("the fixed text", || same(&host.text(), RIGHT).then_some(()));
+}
+
+#[test]
+fn never_reads_passwords_or_read_only_text() {
+    let reader = Reader::new().unwrap();
+    for style in [ES_PASSWORD, ES_READONLY | multiline()] {
+        let _host = Host::new(w!("EDIT"), style, "teh secrit");
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(reader.focused().is_none());
+    }
+}
+
+#[test]
+fn refuses_to_fix_text_that_has_changed() {
+    let host = Host::new(w!("EDIT"), multiline(), WRONG);
+    let reader = Reader::new().unwrap();
+    let field = wait_for("the field", || reader.focused());
+    let issue = checker().check(&field.text).remove(0);
+    let range = field.locate(&issue).unwrap();
+    unsafe { SetWindowTextW(host.window(), w!("Something else entirely.")).unwrap() };
+    assert!(!field.apply(&issue, Some(&range), "received"));
+    assert_eq!(host.text(), "Something else entirely.");
+}
+
+struct Browser {
+    process: Child,
+    profile: PathBuf,
+}
+
+impl Browser {
+    fn open(name: &str, body: &str) -> Self {
+        let profile = std::env::temp_dir().join(format!("oopskey-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&profile).unwrap();
+        let page = profile.join("page.html");
+        let style = "body{font:22px Segoe UI;margin:40px} #t{width:640px;height:200px;font:inherit;\
+                     border:1px solid #999;padding:12px;outline:0}";
+        let focus = "onload=()=>{t.focus();document.title='ready'}";
+        let html = format!(
+            "<!doctype html><meta charset=utf-8><style>{style}</style>{body}<script>{focus}</script>"
+        );
+        std::fs::write(&page, html).unwrap();
+        let edge = ["ProgramFiles(x86)", "ProgramFiles"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(|p| Path::new(&p).join("Microsoft\\Edge\\Application\\msedge.exe"))
+            .find(|p| p.exists())
+            .expect("Edge is not installed");
+        let process = Command::new(edge)
+            .arg(format!("--app=file:///{}", page.display().to_string().replace('\\', "/")))
+            .arg(format!("--user-data-dir={}", profile.join("profile").display()))
+            .args(["--no-first-run", "--disable-sync", "--window-size=800,480"])
+            .args(["--window-position=80,80", "--disable-features=msEdgeSidebarV2"])
+            .spawn()
+            .unwrap();
+        Self { process, profile }
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        let id = self.process.id().to_string();
+        let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &id]).output();
+        std::thread::sleep(Duration::from_millis(500));
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
+
+fn package_field(reader: &Reader) -> Option<Field> {
+    reader.focused().filter(|f| f.text.contains("package"))
+}
+
+#[test]
+fn fixes_text_in_a_browser() {
+    for (name, body) in [
+        ("textarea", format!("<textarea id=t spellcheck=false>{WRONG}</textarea>")),
+        (
+            "editable",
+            "<div id=t contenteditable spellcheck=false>I recieved <b>teh</b> package.\
+             <br>Ich fahre mit den Auto.</div>"
+                .to_owned(),
+        ),
+    ] {
+        let _browser = Browser::open(name, &body);
+        let reader = Reader::new().unwrap();
+        wait_for("the browser", || package_field(&reader));
+        fix_all(&reader);
+        wait_for("the fixed text", || {
+            package_field(&reader).filter(|f| checker().check(&f.text).is_empty())
+        });
+    }
+}
+
+struct RunningApp(Child, PathBuf);
+
+impl Drop for RunningApp {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        let _ = std::fs::remove_dir_all(&self.1);
+    }
+}
+
+/// Starts the program with its files in a folder of its own.
+fn run_app(name: &str, settings: &str) -> RunningApp {
+    let data = std::env::temp_dir().join(format!("oopskey-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(data.join("Oopskey")).unwrap();
+    std::fs::write(data.join("Oopskey/settings.json"), settings).unwrap();
+    let process = Command::new(env!("CARGO_BIN_EXE_oopskey")).env("APPDATA", &data).spawn();
+    RunningApp(process.unwrap(), data)
+}
+
+/// Position of one of the app's own windows, when it is showing.
+fn shown(class: PCWSTR) -> Option<RECT> {
+    unsafe {
+        let window = FindWindowW(class, None).ok()?;
+        let mut area = RECT::default();
+        GetWindowRect(window, &mut area).ok()?;
+        IsWindowVisible(window).as_bool().then_some(area)
+    }
+}
+
+/// Saves the screen for a person to look at, where OOPSKEY_SHOTS says.
+fn screenshot(name: &str) {
+    let Some(folder) = std::env::var_os("OOPSKEY_SHOTS") else {
+        return;
+    };
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = Path::new(&folder).join(name);
+    let script = format!(
+        "Add-Type -AssemblyName System.Drawing,System.Windows.Forms;\
+         $b=[Windows.Forms.SystemInformation]::VirtualScreen;\
+         $i=New-Object Drawing.Bitmap $b.Width,$b.Height;\
+         [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size);\
+         $i.Save('{}')",
+        file.display()
+    );
+    Command::new("powershell").args(["-NoProfile", "-Command", &script]).status().unwrap();
+}
+
+#[test]
+fn the_app_underlines_suggests_and_fixes() {
+    let _browser =
+        Browser::open("app", &format!("<textarea id=t spellcheck=false>{WRONG}</textarea>"));
+    let reader = Reader::new().unwrap();
+    wait_for("the browser", || package_field(&reader));
+    let _app = run_app("app", "{}");
+
+    wait_for("underlines", || shown(w!("OopskeyOverlay")));
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("1-underlines.png");
+
+    // Rest the mouse on "recieved" and click the first suggestion.
+    let field = package_field(&reader).unwrap();
+    let issue = checker().check(&field.text).remove(0);
+    let word = field.rects(&field.locate(&issue).unwrap())[0];
+    unsafe { SetCursorPos((word.left + word.right) / 2, (word.top + word.bottom) / 2).unwrap() };
+    let card = wait_for("the card", || shown(w!("OopskeyPopup")));
+    std::thread::sleep(Duration::from_millis(300));
+    screenshot("2-card.png");
+    unsafe {
+        SetCursorPos(card.left + 60, card.top + (card.bottom - card.top) * 2 / 5).unwrap();
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    }
+    wait_for("the clicked fix", || package_field(&reader).filter(|f| !f.text.contains("recieved")));
+    unsafe { SetCursorPos(5, 5).unwrap() };
+
+    // Fix the other two from the keyboard.
+    for left in [1, 0] {
+        std::thread::sleep(Duration::from_millis(2500));
+        press(&[VK_CONTROL, VK_MENU, VIRTUAL_KEY(b'O' as u16)]);
+        wait_for("the card from the keyboard", || shown(w!("OopskeyPopup")));
+        screenshot(&format!("3-keyboard-{left}.png"));
+        tap(VIRTUAL_KEY(b'1' as u16));
+        wait_for("the fix from the keyboard", || {
+            package_field(&reader).filter(|f| checker().check(&f.text).len() == left)
+        });
+    }
+    wait_for("the underlines to go", || shown(w!("OopskeyOverlay")).is_none().then_some(()));
+    screenshot("4-done.png");
+    assert!(same(&package_field(&reader).unwrap().text, RIGHT));
+}
+
+/// Types like a person, one key after the other.
+fn type_in(text: &str) {
+    for unit in text.encode_utf16() {
+        let event = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE | flags,
+                    ..Default::default()
+                },
+            },
+        };
+        let events = [event(KEYBD_EVENT_FLAGS(0)), event(KEYEVENTF_KEYUP)];
+        unsafe { SendInput(&events, size_of::<INPUT>() as i32) };
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn plain(text: &str) -> String {
+    text.replace('\u{a0}', " ").trim_end().to_owned()
+}
+
+/// Types into the focused field while the app corrects it, and takes a correction back.
+///
+/// The app remembers what was taken back, so each field needs another word for that.
+fn type_with_corrections(name: &str, (wrong, right): (&str, &str), reader: &Reader) {
+    let text = || {
+        let text = reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+        text.strip_prefix("Hello. ").map(str::to_owned).unwrap_or(text)
+    };
+    let caret_is_at_end = || {
+        reader.focused().is_some_and(|field| {
+            let before: String = field.text.chars().take(field.caret.unwrap_or(0)).collect();
+            plain(&before) == plain(&field.text)
+        })
+    };
+    let becomes = |wanted: &str| {
+        let mut last = String::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(20) {
+            last = text();
+            if last == wanted && caret_is_at_end() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{last:?} did not become {wanted:?} with the caret behind it in {name}");
+    };
+    type_in("I recieved it and ");
+    becomes("I received it and");
+    // The caret is back where it was.
+    type_in("could of sent it. ");
+    becomes("I received it and could have sent it.");
+
+    type_in(&format!("We {wrong} it "));
+    becomes(&format!("I received it and could have sent it. We {right} it"));
+    let mut steps = Vec::new();
+    for _ in 0..12 {
+        press(&[VK_CONTROL, VIRTUAL_KEY(b'Z' as u16)]);
+        std::thread::sleep(Duration::from_millis(300));
+        steps.push(text());
+        if text().contains(wrong) {
+            break;
+        }
+    }
+    assert!(text().contains(wrong), "undoing in {name} led to {steps:?}");
+    std::thread::sleep(Duration::from_millis(3000));
+    assert!(text().contains(wrong), "{:?} after a while", text());
+}
+
+#[test]
+fn corrects_while_typing() {
+    let _app = run_app("auto", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let words = [("beleive", "believe"), ("percieve", "perceive")];
+    let classes = [("EDIT", w!("EDIT")), ("RichEdit", w!("RICHEDIT50W"))];
+    for ((name, class), words) in classes.into_iter().zip(words) {
+        let _host = Host::new(class, multiline(), "");
+        // It takes a moment until the app has read its data and knows the field.
+        std::thread::sleep(Duration::from_millis(5000));
+        type_with_corrections(name, words, &reader);
+    }
+    let words = [("recieve", "receive"), ("definately need", "definitely need")];
+    let tags = [("auto-area", "textarea"), ("auto-div", "div contenteditable")];
+    for ((name, tag), words) in tags.into_iter().zip(words) {
+        let close = tag.split(' ').next().unwrap();
+        let to_end = "onfocus=\"setTimeout(()=>{if(t.setSelectionRange)t.setSelectionRange(99,99);\
+                      else{getSelection().selectAllChildren(t);getSelection().collapseToEnd()}})\"";
+        let body = format!("<{tag} id=t spellcheck=false {to_end}>Hello.&nbsp;</{close}>");
+        let _browser = Browser::open(name, &body);
+        wait_for("the browser", || {
+            reader
+                .focused()
+                .filter(|field| field.text.starts_with("Hello.") && field.caret == Some(7))
+        });
+        std::thread::sleep(Duration::from_millis(3000));
+        type_with_corrections(name, words, &reader);
+    }
+}
+
+#[test]
+fn corrects_nothing_unless_asked_to() {
+    let _app = run_app("manual", "{}");
+    let reader = Reader::new().unwrap();
+    let _host = Host::new(w!("EDIT"), multiline(), "");
+    std::thread::sleep(Duration::from_millis(5000));
+    type_in("I recieved it and ");
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(plain(&reader.focused().unwrap().text), "I recieved it and");
+}
