@@ -357,9 +357,11 @@ unsafe fn put_caret_back(
             return;
         }
         let right = correction.right.as_str();
-        let has_arrived = unsafe { visible.GetText(MAX_TEXT) }
-            .map(string)
-            .is_ok_and(|text| text[byte_index(&text, correction.start)..].starts_with(right));
+        let has_arrived = unsafe { visible.GetText(MAX_TEXT) }.map(string).is_ok_and(|text| {
+            // A range from the middle of the change ends too early, before the caret's place.
+            text.chars().count() >= wanted
+                && text[byte_index(&text, correction.start)..].starts_with(right)
+        });
         times_stuck =
             if has_arrived && caret == Some((stuck, false)) { times_stuck + 1 } else { 0 };
         if times_stuck == enough {
