@@ -3,6 +3,7 @@
 mod checker;
 mod engine;
 mod phrases;
+mod rules;
 mod settings;
 
 pub use checker::{Checker, Fix, Issue, Kind};

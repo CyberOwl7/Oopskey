@@ -1,6 +1,7 @@
 //! The interface thread: tray icon, underlines, suggestion card and shortcut.
 
 use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -72,7 +73,7 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 pub fn show_error(message: &str) {
-    let text = HSTRING::from(format!("Oopskey could not start.\n\n{message}"));
+    let text = HSTRING::from(format!("Oopskey has to close.\n\n{message}"));
     unsafe {
         MessageBoxW(None, &text, w!("Oopskey"), MB_OK | MB_ICONERROR);
     }
@@ -110,7 +111,17 @@ pub fn run() -> Result<()> {
             let notify = Box::new(move || {
                 let _ = PostMessageW(Some(HWND(target as *mut _)), WM_VIEW, WPARAM(0), LPARAM(0));
             });
-            Watcher::run(inbox, worker_view, worker_store, worker_settings, notify)
+            let work = AssertUnwindSafe(|| {
+                Watcher::run(inbox, worker_view, worker_store, worker_settings, notify)
+            });
+            // Without this thread nothing gets checked, so don't sit in the tray as if it did.
+            let problem = match catch_unwind(work) {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => "An unexpected error occurred.".to_owned(),
+            };
+            show_error(&problem);
+            let _ = PostMessageW(Some(HWND(target as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
         });
 
         let app = App {
@@ -228,7 +239,10 @@ impl App {
     /// Takes over what the worker found.
     fn refresh(&mut self) {
         let next = self.shared.lock().unwrap().clone();
-        if self.card.as_ref().is_some_and(|card| card.generation != next.generation) {
+        let is_over = |card: &Card| {
+            card.generation != next.generation || (card.by_key && card.caret != next.caret)
+        };
+        if self.card.as_ref().is_some_and(is_over) {
             self.close_card();
         }
         self.view = next;
@@ -295,7 +309,8 @@ impl App {
         let Some(anchor) = mark.rects.last().copied().or(overlay::badge(&self.view)) else {
             return;
         };
-        let mut card = Card::new(self.view.generation, index, mark.issue.clone(), by_key);
+        let mut card =
+            Card::new(self.view.generation, index, mark.issue.clone(), by_key, self.view.caret);
         card.open(self.popup, anchor);
         if by_key {
             let main = Some(self.main);

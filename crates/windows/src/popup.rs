@@ -31,6 +31,8 @@ pub struct Card {
     pub issue: Issue,
     /// Opened from the keyboard: rows show the number key that picks them.
     pub by_key: bool,
+    /// Where the caret was then. Once it moves, the number keys are for typing again.
+    pub caret: Option<usize>,
     rows: Vec<Row>,
     message: RECT,
     hot: Option<usize>,
@@ -43,18 +45,35 @@ struct Theme {
     text: Color,
     faint: Color,
     hot: Color,
+    frame: Color,
 }
 
-const LIGHT: Theme =
-    Theme { back: [255; 3], text: [28, 28, 30], faint: [99, 99, 106], hot: [237, 240, 247] };
-const DARK: Theme =
-    Theme { back: [39, 39, 43], text: [242, 242, 245], faint: [168, 168, 178], hot: [58, 59, 67] };
+const LIGHT: Theme = Theme {
+    back: [255; 3],
+    text: [28, 28, 30],
+    faint: [99, 99, 106],
+    hot: [237, 240, 247],
+    frame: [200, 200, 207],
+};
+const DARK: Theme = Theme {
+    back: [39, 39, 43],
+    text: [242, 242, 245],
+    faint: [168, 168, 178],
+    hot: [58, 59, 67],
+    frame: [82, 82, 90],
+};
 
 const WIDTH: f32 = 260.0;
 const EDGE: f32 = 12.0;
 
 impl Card {
-    pub fn new(generation: u64, index: usize, issue: Issue, by_key: bool) -> Self {
+    pub fn new(
+        generation: u64,
+        index: usize,
+        issue: Issue,
+        by_key: bool,
+        caret: Option<usize>,
+    ) -> Self {
         let mut rows: Vec<Row> = Vec::new();
         let mut add = |action, label: &str| {
             rows.push(Row { action, label: label.to_owned(), area: RECT::default() })
@@ -71,6 +90,7 @@ impl Card {
             index,
             issue,
             by_key,
+            caret,
             rows,
             message: RECT::default(),
             hot: None,
@@ -180,7 +200,11 @@ impl Card {
             let bitmap = CreateCompatibleBitmap(target, area.right, area.bottom);
             let old_bitmap = SelectObject(dc, bitmap.into());
             SetBkMode(dc, TRANSPARENT);
-            fill(dc, area, theme.back);
+            fill(dc, area, theme.frame);
+            let line = px(1.0).max(1);
+            let inside =
+                RECT { left: 0, top: line, right: area.right - line, bottom: area.bottom - line };
+            fill(dc, inside, theme.back);
             let stripe = RECT { right: px(4.0), ..area };
             fill(dc, stripe, overlay::color(self.issue.kind));
 

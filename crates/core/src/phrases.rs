@@ -78,14 +78,15 @@ impl Phrases {
     }
 }
 
-struct Word {
-    range: Range<usize>,
+pub(crate) struct Word {
+    pub range: Range<usize>,
     /// In small letters, with a straight apostrophe.
-    key: String,
-    follows_space: bool,
+    pub key: String,
+    /// Whether there is nothing but spaces between it and the word before.
+    pub follows_space: bool,
 }
 
-fn words(line: &str) -> Vec<Word> {
+pub(crate) fn words(line: &str) -> Vec<Word> {
     let is_part = |c: char| c.is_alphanumeric() || matches!(c, '\'' | '’' | '-');
     let mut words = Vec::new();
     let mut end = 0;
@@ -105,7 +106,7 @@ fn words(line: &str) -> Vec<Word> {
 }
 
 /// Gives `right` the capitals of what it replaces.
-fn like(wrong: &str, right: &str) -> String {
+pub(crate) fn like(wrong: &str, right: &str) -> String {
     let mut letters = wrong.chars().filter(|c| c.is_alphabetic());
     let starts_upper = letters.next().is_some_and(char::is_uppercase);
     if starts_upper && wrong.chars().count() > 1 && letters.all(char::is_uppercase) {
