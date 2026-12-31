@@ -366,7 +366,10 @@ fn plain(text: &str) -> String {
 ///
 /// The app remembers what was taken back, so each field needs another word for that.
 fn type_with_corrections(name: &str, (wrong, right): (&str, &str), reader: &Reader) {
-    let text = || reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+    let text = || {
+        let text = reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+        text.strip_prefix("Hello. ").map(str::to_owned).unwrap_or(text)
+    };
     let becomes = |wanted: &str| {
         let mut last = String::new();
         let start = Instant::now();
@@ -417,9 +420,15 @@ fn corrects_while_typing() {
     let tags = [("auto-area", "textarea"), ("auto-div", "div contenteditable")];
     for ((name, tag), words) in tags.into_iter().zip(words) {
         let close = tag.split(' ').next().unwrap();
-        let body = format!("<{tag} id=t spellcheck=false></{close}>");
+        let to_end = "onfocus=\"setTimeout(()=>{if(t.setSelectionRange)t.setSelectionRange(99,99);\
+                      else{getSelection().selectAllChildren(t);getSelection().collapseToEnd()}})\"";
+        let body = format!("<{tag} id=t spellcheck=false {to_end}>Hello.&nbsp;</{close}>");
         let _browser = Browser::open(name, &body);
-        wait_for("the browser", || reader.focused());
+        wait_for("the browser", || {
+            reader
+                .focused()
+                .filter(|field| field.text.starts_with("Hello.") && field.caret == Some(7))
+        });
         std::thread::sleep(Duration::from_millis(3000));
         type_with_corrections(name, words, &reader);
     }
