@@ -62,9 +62,12 @@ impl Host {
                 None,
             )
             .unwrap();
-            // Windows lets a program take the focus only after input, so press a harmless key.
-            tap(VK_MENU);
-            let _ = SetForegroundWindow(window);
+            // Windows lets a program take the focus only after input. In a window that already has
+            // it, this key would open the menu instead.
+            if GetForegroundWindow() != window {
+                tap(VK_MENU);
+                let _ = SetForegroundWindow(window);
+            }
             let _ = SetFocus(Some(window));
             sender.send(window.0 as isize).unwrap();
             let mut message = MSG::default();
@@ -74,8 +77,12 @@ impl Host {
             }
         });
         let host = Self(receiver.recv().unwrap());
-        wait_for("the test window to come to the front", || unsafe {
-            (GetForegroundWindow() == host.window()).then_some(())
+        wait_for("the test window to get the focus", || unsafe {
+            let mut info =
+                GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            GetGUIThreadInfo(0, &mut info).ok()?;
+            let is_ready = info.hwndFocus == host.window() && info.flags.0 & GUI_INMENUMODE.0 == 0;
+            is_ready.then_some(())
         });
         host
     }
