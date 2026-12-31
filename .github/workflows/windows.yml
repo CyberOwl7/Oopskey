@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           submodules: true
+          persist-credentials: false
       - uses: actions/cache@v5
         with:
           path: |
@@ -48,6 +49,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           submodules: true
+          persist-credentials: false
       - uses: actions/cache@v5
         with:
           path: |
@@ -59,7 +61,13 @@ jobs:
       - name: Check that the app cannot reach the network
         shell: pwsh
         run: ./scripts/check-offline.ps1 target/dist/oopskey.exe
+      - name: Put the licenses next to the app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory download | Out-Null
+          Copy-Item target/dist/oopskey.exe, LICENSE, THIRD-PARTY.md download
+          Copy-Item -Recurse vendor/flickwort/app/src/main/assets/licenses download/licenses
       - uses: actions/upload-artifact@v7
         with:
           name: oopskey
-          path: target/dist/oopskey.exe
+          path: download
