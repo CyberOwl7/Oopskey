@@ -515,7 +515,7 @@ fn caret_stress() {
     let _app = run_app("stress", r#"{"auto_correct":true}"#);
     let reader = Reader::new().unwrap();
     let mut bad = 0;
-    for round in 0..12 {
+    for round in 0..25 {
         let _host = Host::new(w!("RICHEDIT50W"), multiline(), "");
         std::thread::sleep(Duration::from_millis(if round == 0 { 5000 } else { 800 }));
         eprintln!("round {round}");
@@ -530,5 +530,5 @@ fn caret_stress() {
         eprintln!("round {round} ok={ok} caret={:?} text={:?}", field.caret, field.text);
         if !ok || plain(&field.text) != "I received it and could have sent it. We perceive it" { bad += 1; }
     }
-    eprintln!("BAD {bad}");
+    eprintln!("BAD {bad}"); assert_eq!(bad, 0);
 }

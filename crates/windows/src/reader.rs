@@ -337,14 +337,9 @@ fn holds(range: &Range, text: &str) -> bool {
     unsafe { range.GetText(limit) }.is_ok_and(|found| string(found) == text)
 }
 
-/// How many looks in a row have to find the caret where it was moved to.
-const STAYS: usize = 4;
-
 /// Waits until the caret is back behind everything that was typed. Without arrow keys, or where they
 /// are ignored, it is still behind the correction once that has arrived, and has to be moved in
-/// another way. That has to be quick, because the next key goes to where the caret is. A rich text
-/// box that is still busy with the typing may put the caret back behind the correction, so look
-/// again whether it has stayed.
+/// another way. That has to be quick, because the next key goes to where the caret is.
 unsafe fn put_caret_back(
     pattern: &IUIAutomationTextPattern,
     correction: &Correction,
@@ -354,39 +349,26 @@ unsafe fn put_caret_back(
     let stuck = correction.start + correction.right.chars().count();
     let wanted = stuck + correction.behind;
     let mut times_stuck = 0;
-    let mut times_right = 0;
-    let mut was_moved = false;
     for _ in 0..tries {
         std::thread::sleep(Duration::from_millis(wait));
         let Some(visible) = (unsafe { visible_range(pattern) }) else { return };
         let caret = unsafe { caret_in(pattern, &visible) };
-        eprintln!("look caret={caret:?} stuck={stuck} wanted={wanted} moved={was_moved} text={:?}", unsafe { visible.GetText(MAX_TEXT) }.map(string));
         if caret == Some((wanted, false)) {
-            times_right += 1;
-            if !was_moved || times_right == STAYS {
-                return;
-            }
-            continue;
-        }
-        times_right = 0;
-        if was_moved && caret != Some((stuck, false)) {
-            // Somebody typed on or clicked elsewhere.
             return;
         }
         let right = correction.right.as_str();
-        let has_arrived = unsafe { visible.GetText(MAX_TEXT) }
-            .map(string)
-            .is_ok_and(|text| text[byte_index(&text, correction.start)..].starts_with(right));
+        let has_arrived = unsafe { visible.GetText(MAX_TEXT) }.map(string).is_ok_and(|text| {
+            // A range from the middle of the change ends too early, before the caret's place.
+            text.chars().count() >= wanted
+                && text[byte_index(&text, correction.start)..].starts_with(right)
+        });
         times_stuck =
             if has_arrived && caret == Some((stuck, false)) { times_stuck + 1 } else { 0 };
         if times_stuck == enough {
             if let Some(range) = unsafe { place(&visible, wanted) } {
-                let done = unsafe { range.Select() };
-                eprintln!("select {done:?}");
-                was_moved = done.is_ok();
-            } else { eprintln!("NO PLACE"); }
-            if std::env::var_os("OOPSKEY_OLD").is_some() { return; }
-            times_stuck = 0;
+                let _ = unsafe { range.Select() };
+            }
+            return;
         }
     }
 }
