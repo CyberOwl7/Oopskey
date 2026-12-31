@@ -2,9 +2,21 @@
 
 Spelling and grammar checking for everything you type on Windows, in German and English. It runs entirely on your PC and never connects to the internet.
 
+## Getting it
+
+You need Windows 10 or 11 with
+
+- [Git](https://git-scm.com/download/win),
+- [Rust](https://rustup.rs), and
+- the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++". The Rust installer offers them.
+
+Clone this repository and run `scripts\Install Oopskey.cmd`, with a double-click or as a task in [RepoDeck](https://github.com/CyberOwl7/repodeck), where it is also behind the Deploy button. It builds Oopskey, puts it in `%LOCALAPPDATA%\Programs\Oopskey` and the start menu, and starts it. Run it again after a pull to update. Only building needs the internet, Oopskey itself never does.
+
+To remove Oopskey, turn off "Start with Windows" in the tray menu, quit it, and delete that folder and the start menu entry.
+
 ## Using it
 
-Start `oopskey.exe`. It has no window, only an icon in the tray. Mistakes in the text field you are typing in get an underline: a red wave for spelling, a blue line for grammar.
+Start Oopskey. It has no window, only an icon in the tray. Mistakes in the text field you are typing in get an underline: a red wave for spelling, a blue line for grammar.
 
 - Rest the mouse on an underline to see suggestions, and click one to apply it.
 - Or press **Ctrl+Alt+O** to open the mistake nearest the caret, then a number key to pick. Press it again for the mistake before that one, or Esc to close.
@@ -43,6 +55,8 @@ cargo test --release                                 # the checker, on any syste
 cargo test --release -p oopskey -- --test-threads=1  # real text boxes and Edge, on a Windows desktop
 cargo build --profile dist -p oopskey                # target/dist/oopskey.exe
 ```
+
+The scripts in `scripts` do the same with a double-click: `Build Oopskey`, `Test Oopskey` and `Install Oopskey`. They also get the submodule.
 
 All correction data is in Flickwort, so that both apps learn from each other. To add a mistake, put it in Flickwort's `tools/known_mistakes_<code>.tsv`. Dependabot looks for news in Flickwort every day and opens a pull request here. To do it by hand, run `git submodule update --remote vendor/flickwort`, run the tests, and commit.
 

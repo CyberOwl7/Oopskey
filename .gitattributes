@@ -1,0 +1,2 @@
+# Windows batch files need these line endings.
+*.cmd text eol=crlf
