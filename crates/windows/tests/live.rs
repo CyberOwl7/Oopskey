@@ -509,3 +509,26 @@ fn corrects_nothing_unless_asked_to() {
     std::thread::sleep(Duration::from_millis(3000));
     assert_eq!(plain(&reader.focused().unwrap().text), "I recieved it and");
 }
+
+#[test]
+fn caret_stress() {
+    let _app = run_app("stress", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let mut bad = 0;
+    for round in 0..12 {
+        let _host = Host::new(w!("RICHEDIT50W"), multiline(), "");
+        std::thread::sleep(Duration::from_millis(if round == 0 { 5000 } else { 800 }));
+        eprintln!("round {round}");
+        type_in("I recieved it and ");
+        std::thread::sleep(Duration::from_millis(1500));
+        type_in("could of sent it. ");
+        std::thread::sleep(Duration::from_millis(1500));
+        type_in("We percieve it ");
+        std::thread::sleep(Duration::from_millis(1500));
+        let field = reader.focused().unwrap();
+        let ok = field.caret == Some(field.text.trim_end_matches(['\r', '\n']).chars().count());
+        eprintln!("round {round} ok={ok} caret={:?} text={:?}", field.caret, field.text);
+        if !ok || plain(&field.text) != "I received it and could have sent it. We perceive it" { bad += 1; }
+    }
+    eprintln!("BAD {bad}");
+}

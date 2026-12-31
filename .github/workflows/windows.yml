@@ -1,86 +1,24 @@
-name: Windows
-
+name: Temporary caret trace
 on:
-  pull_request:
   push:
-    branches: [main]
-
+    branches: [tmp-caret-trace]
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  test:
+  trace:
+    strategy:
+      fail-fast: false
+      matrix:
+        old: ["1", ""]
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: test-${{ hashFiles('Cargo.lock') }}
-      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
-      - run: cargo fmt --all --check
-      - run: cargo clippy --release --workspace --all-targets -- -D warnings
-      - run: cargo test --release -p oopskey-core
-      - name: Test against real text boxes, Edge and the app itself
-        run: cargo test --release -p oopskey -- --test-threads=1
-        env:
-          OOPSKEY_SHOTS: ${{ github.workspace }}\shots
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: screenshots
-          path: shots
-          if-no-files-found: ignore
-
-  package:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: package-${{ hashFiles('Cargo.lock') }}
-      - run: rustup toolchain install stable --profile minimal
-      # The way people build it: from a plain clone, by script. Twice, to replace one that runs.
-      - name: Build, install and start
-        shell: cmd
+      - run: cargo test --release -p oopskey --test live --no-run
+      - shell: bash
         run: |
-          call "scripts\Install Oopskey.cmd" || exit /b 1
-          call "scripts\Install Oopskey.cmd" || exit /b 1
-      - name: Check that the installed app runs
-        shell: pwsh
-        run: |
-          Start-Sleep 5
-          $running = @(Get-Process oopskey)
-          $running | Select-Object Id, Path | Format-List
-          if ($running.Count -ne 1 -or $running[0].Path -ne "$env:LOCALAPPDATA\Programs\Oopskey\oopskey.exe") { exit 1 }
-          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Oopskey.lnk")) { exit 1 }
-          Stop-Process -Id $running[0].Id
-      - name: Check that the app cannot reach the network
-        shell: pwsh
-        run: ./scripts/_check-offline.ps1 target/dist/oopskey.exe
-      - name: Put the licenses next to the app
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory download | Out-Null
-          Copy-Item target/dist/oopskey.exe, LICENSE, THIRD-PARTY.md download
-          Copy-Item -Recurse vendor/flickwort/app/src/main/assets/licenses download/licenses
-      - uses: actions/upload-artifact@v7
-        with:
-          name: oopskey
-          path: download
+          if [ -n "${{ matrix.old }}" ]; then export OOPSKEY_OLD=1; fi
+          cargo test --release -p oopskey --test live -- --test-threads=1 --nocapture caret_stress 2>&1
