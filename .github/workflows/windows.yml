@@ -48,7 +48,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          submodules: true
           persist-credentials: false
       - uses: actions/cache@v5
         with:
@@ -57,10 +56,24 @@ jobs:
             target
           key: package-${{ hashFiles('Cargo.lock') }}
       - run: rustup toolchain install stable --profile minimal
-      - run: cargo build --profile dist -p oopskey
+      # The way people build it: from a plain clone, by script. Twice, to replace one that runs.
+      - name: Build, install and start
+        shell: cmd
+        run: |
+          call "scripts\Install Oopskey.cmd" || exit /b 1
+          call "scripts\Install Oopskey.cmd" || exit /b 1
+      - name: Check that the installed app runs
+        shell: pwsh
+        run: |
+          Start-Sleep 5
+          $running = @(Get-Process oopskey)
+          $running | Select-Object Id, Path | Format-List
+          if ($running.Count -ne 1 -or $running[0].Path -ne "$env:LOCALAPPDATA\Programs\Oopskey\oopskey.exe") { exit 1 }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Oopskey.lnk")) { exit 1 }
+          Stop-Process -Id $running[0].Id
       - name: Check that the app cannot reach the network
         shell: pwsh
-        run: ./scripts/check-offline.ps1 target/dist/oopskey.exe
+        run: ./scripts/_check-offline.ps1 target/dist/oopskey.exe
       - name: Put the licenses next to the app
         shell: pwsh
         run: |

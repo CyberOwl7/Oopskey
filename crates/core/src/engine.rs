@@ -3,8 +3,8 @@
 use std::ops::Range;
 
 use flickwort_engine::{
-    Context, Engine, Fix, Grammar, Keyboard, Mistake, Net, Verdict, Words, check, mend, mistakes,
-    proofread,
+    Context, Engine, Fix, Grammar, Keyboard, Mistake, Net, Reader, Verdict, Words, check, mend,
+    mistakes, proofread,
 };
 
 /// The keyboard that the text was typed on. Slips to a key next to the right one are likelier.
@@ -107,7 +107,7 @@ impl Engines {
 
     /// Finds what to fix in one paragraph. The first language is the likelier one.
     pub fn proofread(&self, languages: &[Language], text: &str) -> Vec<Fix> {
-        proofread(&self.engines(languages), &self.grammar, text)
+        proofread(&self.readers(languages), text)
     }
 
     /// The mistakes in a line that are known word by word.
@@ -117,7 +117,7 @@ impl Engines {
 
     /// What is certainly the wrong word in a sentence that may still go on, and the right one.
     pub fn mend(&self, languages: &[Language], text: &str) -> Vec<(Range<usize>, String)> {
-        let fixes = mend(&self.engines(languages), &self.grammar, text, false);
+        let fixes = mend(&self.readers(languages), text, false);
         fixes.into_iter().map(|fix| (fix.range, fix.text)).collect()
     }
 
@@ -130,6 +130,12 @@ impl Engines {
         let checked = check(&self.engines(languages), text, 1);
         let sure = checked.into_iter().filter(|w| w.is_certain && w.verdict == Verdict::Misspelled);
         sure.filter_map(|w| Some((w.range, w.suggestions.into_iter().next()?))).collect()
+    }
+
+    fn readers(&self, languages: &[Language]) -> Vec<Reader<'_>> {
+        let reader =
+            |l: &Language| Reader { engine: self.engine(*l), grammar: Some(&self.grammar) };
+        languages.iter().map(reader).collect()
     }
 
     fn engines(&self, languages: &[Language]) -> Vec<&Engine> {
