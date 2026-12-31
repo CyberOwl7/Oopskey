@@ -29,22 +29,37 @@ macro_rules! data {
     };
 }
 
+macro_rules! pack {
+    ($name:literal, $code:literal) => {
+        include_str!(concat!(
+            "../../../vendor/flickwort/app/src/main/assets/pack_",
+            $name,
+            "_",
+            $code,
+            ".txt"
+        ))
+    };
+}
+
 macro_rules! engine {
     ($code:literal) => {
         load(
             include_str!(concat!("../../../vendor/flickwort/engine/words/words_", $code, ".txt")),
             data!("context_", $code, ".bin"),
             data!("net_", $code, ".bin"),
+            &[pack!("tech", $code), pack!("internet", $code), pack!("gaming", $code)],
         )
     };
 }
 
-fn load(words: &str, context: &'static [u8], net: &'static [u8]) -> Engine {
+fn load(words: &str, context: &'static [u8], net: &'static [u8], packs: &[&str]) -> Engine {
     let context = Context::read(context).expect("the context data fits the engine");
     let net = Net::read(net).expect("the network fits the engine");
     let mut engine = Engine::new(Words::parse(words), Some(context), Some(net));
     // A checker marks and fixes what is there. It has no reason to look away from rude words.
     engine.allow_rude(true);
+    // Words like "npm" and "geupdatet", which ordinary word lists don't have.
+    engine.set_packs(&packs.join("\n"));
     engine
 }
 

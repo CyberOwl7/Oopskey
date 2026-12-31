@@ -41,6 +41,15 @@ fn fixes_english() {
         ("I have went there before.", "I have gone there before."),
         ("The company changed it's name.", "The company changed its name."),
         ("Please bare with me.", "Please bear with me."),
+        // What only the rules find, sometimes with something that the network finds because of it.
+        ("I could of helped you.", "I could have helped you."),
+        ("I live here since three years.", "I have lived here for three years."),
+        ("Me and him was late.", "He and I were late."),
+        ("Are you agree with this?", "Do you agree with this?"),
+        ("I want that she comes.", "I want her to come."),
+        ("If I would have known, I would have come.", "If I had known, I would have come."),
+        ("She drives very careful.", "She drives very carefully."),
+        ("Its been a long day.", "It's been a long day."),
     ] {
         assert_eq!(fixed(wrong), right);
     }
@@ -57,6 +66,14 @@ fn fixes_german() {
         ("Er hat gesagt dass er müde ist.", "Er hat gesagt, dass er müde ist."),
         ("Ich habe das Packet erhalten.", "Ich habe das Paket erhalten."),
         ("Wir gehen heute abend essen.", "Wir gehen heute Abend essen."),
+        (
+            "Wegen dem schlechten Wetter bleiben wir hier.",
+            "Wegen des schlechten Wetters bleiben wir hier.",
+        ),
+        ("Er hat nach Hause gegangen.", "Er ist nach Hause gegangen."),
+        ("Er fährt mit die Bahn.", "Er fährt mit der Bahn."),
+        ("Ich habe Gestern viel gearbeitet.", "Ich habe gestern viel gearbeitet."),
+        ("Es tut mir Leid.", "Es tut mir leid."),
     ] {
         assert_eq!(fixed(wrong), right);
     }
@@ -79,6 +96,19 @@ fn right_text_has_no_issues() {
         "bin gerade auf dem Heimweg",
         "What a nice colour. What a nice color.",
         "Das Meeting ist um 10 Uhr, der Link kommt per Mail.",
+        "Best regards,",
+        "Sehr geehrte Frau Nguyen,",
+        "Sie hat den Laptop geupdatet und danach neu gestartet.",
+        "Install it with npm and write the YAML file.",
+        // Near misses of the rules.
+        "He is married with two kids.",
+        "It has been two years since we met.",
+        "I don't know if they would have come.",
+        "All I want that you have is time.",
+        "I could, of course, help you.",
+        "Er hat gesagt, dass sie gegangen ist.",
+        "Wegen den Kindern bleiben wir hier.",
+        "Ich fahre mit dem Auto, mit der Bahn oder zu Fuß.",
     ] {
         assert_eq!(flagged(text), Vec::<String>::new(), "{text}");
     }
@@ -86,9 +116,25 @@ fn right_text_has_no_issues() {
 
 #[test]
 fn chat_messages_keep_their_small_letters() {
-    assert_eq!(fixed("hey kommst du heute"), "hey, kommst du heute");
-    assert_eq!(fixed("ich glaube das er kommt"), "ich glaube, dass er kommt");
+    assert_eq!(fixed("ich gehe ins kino"), "ich gehe ins Kino");
+    assert_eq!(flagged("hey, are you up?"), Vec::<String>::new());
     assert_eq!(fixed("i am late"), "I am late");
+}
+
+#[test]
+fn chat_messages_need_no_commas() {
+    let message = "hey kommst du heute wenn du zeit hast";
+    assert_eq!(fixed(message), "hey kommst du heute wenn du Zeit hast");
+    assert_eq!(fixed("Ich komme wenn ich Zeit habe."), "Ich komme, wenn ich Zeit habe.");
+    let mut c = checker();
+    c.configure(&Settings { unsure_suggestions: true, ..Settings::default() });
+    assert!(c.check(message).len() > 1);
+}
+
+#[test]
+fn a_mark_can_go_into_the_fix_of_a_phrase() {
+    let text = "Wir essen heute abend weil morgen keine Zeit ist.";
+    assert_eq!(fixed(text), "Wir essen heute Abend, weil morgen keine Zeit ist.");
 }
 
 #[test]

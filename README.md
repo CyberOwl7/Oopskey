@@ -18,7 +18,7 @@ Some fields don't say where their words are on screen. Those get a red badge in 
 - Terminals and password managers. The list is in `settings.json`.
 - Links, paths, file names, @names, #tags and code-like words.
 - Lines that are mostly neither German nor English.
-- Small letters at the start and missing periods at the end of chat messages.
+- Small letters at the start, missing commas and missing periods in quick chat messages. "Also show unsure suggestions" in the tray menu brings the commas back.
 
 Windows does not let a normal program read the windows of a program that runs as administrator, so those are not checked. The same goes for apps that draw their own text without telling Windows about it, such as Google Docs and most games.
 
@@ -33,7 +33,7 @@ It saves three files in `%APPDATA%\Oopskey`: `settings.json`, `dictionary.txt` (
 | Part | What it does |
 | --- | --- |
 | `vendor/flickwort` | [Flickwort](https://github.com/CyberOwl7/Flickwort) as a submodule. Its engine reads whole sentences with a small neural network that runs on the processor. |
-| `crates/core` | Turns what the engine finds into issues for a text field, and adds a list of wrong phrases. Works on any system. |
+| `crates/core` | Turns what the engine finds into issues for a text field, and adds rules and a list of phrases for what the network overlooks. Works on any system. |
 | `crates/windows` | Reading fields, underlines, suggestions and the tray icon. |
 
 ```

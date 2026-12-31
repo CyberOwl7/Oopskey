@@ -1,12 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flickwort_engine::FixKind;
 
 use crate::Settings;
 use crate::engine::{Engines, Language, Layout};
-use crate::phrases::Phrases;
+use crate::phrases::{Found, Phrases};
+use crate::rules;
 
 /// Lines remembered between checks, so that typing re-checks only the line being edited.
 const CACHE_LINES: usize = 2000;
@@ -118,18 +120,23 @@ impl Checker {
         let Some(language) = self.language_of(text) else {
             return Vec::new();
         };
+        self.fill_cache(language, text);
         let mut out = Vec::new();
         let mut offset = 0;
         // Whether the line above runs on into this one, as in hard-wrapped text.
         let mut runs_on = false;
         let mut before = None;
+        // Few people start a chat message with a capital, even if a question mark ends it.
+        let is_message = !text.trim().contains(is_line_break);
         for piece in text.split_inclusive(is_line_break) {
             // The "\n" of "\r\n" comes as a piece of its own and is not a blank line.
             let second_half = piece == "\n" && before == Some('\r');
             before = piece.chars().next_back();
             let line = piece.trim_end_matches(is_line_break);
-            for found in self.check_line(language, line) {
-                let is_wanted = (found.is_certain || self.show_unsure)
+            let known = self.cache.get(&(language, line.to_owned()));
+            for found in known.into_iter().flatten().cloned() {
+                let is_certain = found.is_certain && !(found.is_line_start && is_message);
+                let is_wanted = (is_certain || self.show_unsure)
                     && !(found.is_line_start && runs_on)
                     && !self.is_accepted(&found.issue);
                 if is_wanted {
@@ -161,40 +168,81 @@ impl Checker {
             || (issue.kind == Kind::Spelling && self.words.contains(&normalize(&issue.text)))
     }
 
-    fn check_line(&mut self, language: Language, line: &str) -> Vec<Finding> {
-        if line.trim().is_empty() || line.len() > LONGEST_LINE {
-            return Vec::new();
+    /// Checks the lines of `text` that are not in the cache yet, several at a time.
+    fn fill_cache(&mut self, language: Language, text: &str) {
+        let mut lines: Vec<&str> = text
+            .split(is_line_break)
+            .filter(|line| !line.trim().is_empty() && line.len() <= LONGEST_LINE)
+            .filter(|line| !self.cache.contains_key(&(language, (*line).to_owned())))
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        if lines.is_empty() {
+            return;
         }
-        let key = (language, line.to_owned());
-        if let Some(hit) = self.cache.get(&key) {
-            return hit.clone();
-        }
-        // A fault with one odd line must not stop all checking.
-        let attempt = AssertUnwindSafe(|| self.check_line_uncached(language, line));
-        let found = catch_unwind(attempt).unwrap_or_default();
-        if self.cache.len() >= CACHE_LINES {
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let mut done = Vec::new();
+            while let Some(line) = lines.get(next.fetch_add(1, Ordering::Relaxed)) {
+                // A fault with one odd line must not stop all checking.
+                let attempt = AssertUnwindSafe(|| self.check_line(language, line));
+                done.push((*line, catch_unwind(attempt).unwrap_or_default()));
+            }
+            done
+        };
+        // Half of the processor stays free for what the person is doing.
+        let cores = std::thread::available_parallelism().map_or(1, |count| count.get() / 2);
+        let count = lines.len().min(cores).max(1);
+        let found: Vec<_> = std::thread::scope(|scope| {
+            let others: Vec<_> = (1..count).map(|_| scope.spawn(work)).collect();
+            let own = work();
+            others.into_iter().flat_map(|other| other.join().unwrap()).chain(own).collect()
+        });
+        if self.cache.len() + found.len() > CACHE_LINES {
             self.cache.clear();
         }
-        self.cache.insert(key, found.clone());
-        found
+        let entries = found.into_iter().map(|(line, found)| ((language, line.to_owned()), found));
+        self.cache.extend(entries);
     }
 
-    fn check_line_uncached(&self, language: Language, line: &str) -> Vec<Finding> {
+    fn check_line(&self, language: Language, line: &str) -> Vec<Finding> {
         if !self.is_known_language(line) {
             return Vec::new();
         }
         let mut languages = self.languages.clone();
         languages.sort_by_key(|l| *l != language);
 
+        let mut known = self.phrases.find(line);
+        for rule in rules::find(line, &|word| self.engines.knows(Language::German, word)) {
+            if known.iter().all(|other| !overlap(&other.range, &rule.range)) {
+                known.push(rule);
+            }
+        }
+        known.sort_by_key(|found| found.range.start);
+        // The network understands the rest of the sentence better without these mistakes.
+        let mut patched = Patched::new(line, known);
+        let original = line;
+        let line = &patched.text.clone();
+
         // Few people start a chat message with a capital.
         let is_sentence = line.trim_end().ends_with(['.', '!', '?', '…']);
+        let is_quick = !is_sentence && line.trim_start().starts_with(char::is_lowercase);
+        let ends_with_comma = line.trim_end().ends_with(',');
         let mut found: Vec<(Range<usize>, Finding)> = Vec::new();
+        // Where a chat message gets a period, which people often leave out.
+        let mut new_sentence = None;
         for fix in self.engines.proofread(&languages, line) {
             let is_spelling = fix.kind == FixKind::Spelling;
             let replacements = std::iter::once(&fix.text).chain(&fix.others);
             let (range, mut replacements) = with_neighbor(line, fix.range.clone(), replacements);
             let wrong = &line[range.clone()];
             if CASUAL.contains(&wrong.to_lowercase().as_str()) || is_code_like(line, &range) {
+                continue;
+            }
+            // The end of "Dear Ms. Smith," belongs there, and "links" is more often a side than URLs.
+            if ends_with_comma && line[range.end..].trim().is_empty() && wrong.ends_with(',')
+                || wrong == "links" && replacements[0] == "Links"
+            {
                 continue;
             }
             let is_line_start = line[..range.start].trim().is_empty();
@@ -214,24 +262,29 @@ impl Checker {
                     }
                 }
             }
+            // Nobody sets every comma in a quick chat message.
+            let is_pause = is_quick
+                && fix.kind == FixKind::Marks
+                && (replacements[0].strip_suffix([',', '.', ';', ':', '!', '?']) == Some(wrong)
+                    || new_sentence == Some(line[..range.start].trim_end().len()));
+            if is_pause && replacements[0].ends_with(['.', '!', '?']) {
+                new_sentence = Some(range.end);
+            }
             let is_line_start =
                 is_line_start && wrong != "i" && replacements[0] == capitalized(wrong);
             let message = message(fix.kind, wrong, &replacements[0]);
             let kind = if is_spelling { Kind::Spelling } else { Kind::Grammar };
-            let issue = issue(line, &range, kind, message, replacements);
+            let Some(range) = patched.original_range(range, &replacements[0], fix.kind) else {
+                continue;
+            };
+            let issue = issue(original, &range, kind, message, replacements);
             // An unknown word is worth a mark even if it isn't clear which one was meant.
-            let is_certain = fix.is_certain || is_spelling;
+            let is_certain = (fix.is_certain || is_spelling) && !is_pause;
             found.push((range, Finding { issue, is_certain, is_line_start }));
         }
-        for phrase in self.phrases.find(line) {
-            let overlaps = |range: &Range<usize>| {
-                range.start < phrase.range.end && phrase.range.start < range.end
-            };
-            found.retain(|(range, _)| !overlaps(range));
-            let message = phrase.reason.to_owned();
-            let issue = issue(line, &phrase.range, Kind::Grammar, message, vec![phrase.right]);
-            let finding = Finding { issue, is_certain: true, is_line_start: false };
-            found.push((phrase.range, finding));
+        for Patch { found: Found { range, right, reason }, .. } in patched.patches {
+            let issue = issue(original, &range, Kind::Grammar, reason.to_owned(), vec![right]);
+            found.push((range, Finding { issue, is_certain: true, is_line_start: false }));
         }
         found.sort_by_key(|(range, _)| (range.start, range.end));
         let mut end = 0;
@@ -255,6 +308,74 @@ impl Checker {
             .unwrap_or(0);
         words.len() < 4 || most_known * 2 >= words.len()
     }
+}
+
+/// A line with some mistakes already fixed.
+struct Patched {
+    text: String,
+    patches: Vec<Patch>,
+}
+
+struct Patch {
+    found: Found,
+    /// Where the fix is in the new text.
+    range: Range<usize>,
+}
+
+impl Patched {
+    /// The mistakes must be in order.
+    fn new(line: &str, known: Vec<Found>) -> Self {
+        let mut text = String::new();
+        let mut patches: Vec<Patch> = Vec::new();
+        let mut end = 0;
+        for found in known {
+            if found.range.start < end {
+                continue;
+            }
+            text.push_str(&line[end..found.range.start]);
+            let start = text.len();
+            text.push_str(&found.right);
+            end = found.range.end;
+            patches.push(Patch { found, range: start..text.len() });
+        }
+        text.push_str(&line[end..]);
+        Self { text, patches }
+    }
+
+    /// Where `range` of the new text is in the original line. A mark that
+    /// belongs to an earlier fix becomes a part of that, and there is nothing else to show then.
+    fn original_range(
+        &mut self,
+        range: Range<usize>,
+        right: &str,
+        kind: FixKind,
+    ) -> Option<Range<usize>> {
+        let mut shift = 0;
+        for patch in &mut self.patches {
+            let (new, old) = (&mut patch.range, &patch.found.range);
+            if new.end <= range.start {
+                shift = old.end as isize - new.end as isize;
+            } else if overlap(new, &range) {
+                // Only one fix can go into another, because it moves everything behind it.
+                let is_untouched = patch.found.right.len() == new.len();
+                if kind == FixKind::Marks
+                    && is_untouched
+                    && new.start <= range.start
+                    && range.end <= new.end
+                {
+                    let inside = range.start - new.start..range.end - new.start;
+                    patch.found.right.replace_range(inside, right);
+                }
+                return None;
+            }
+        }
+        let moved = |at: usize| at.checked_add_signed(shift).expect("fixes are in order");
+        Some(moved(range.start)..moved(range.end))
+    }
+}
+
+fn overlap(one: &Range<usize>, other: &Range<usize>) -> bool {
+    one.start < other.end && other.start < one.end
 }
 
 fn issue(
