@@ -258,6 +258,15 @@ impl Drop for RunningApp {
     }
 }
 
+/// Starts the program with its files in a folder of its own.
+fn run_app(name: &str, settings: &str) -> RunningApp {
+    let data = std::env::temp_dir().join(format!("oopskey-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(data.join("Oopskey")).unwrap();
+    std::fs::write(data.join("Oopskey/settings.json"), settings).unwrap();
+    let process = Command::new(env!("CARGO_BIN_EXE_oopskey")).env("APPDATA", &data).spawn();
+    RunningApp(process.unwrap(), data)
+}
+
 /// Position of one of the app's own windows, when it is showing.
 fn shown(class: PCWSTR) -> Option<RECT> {
     unsafe {
@@ -288,14 +297,11 @@ fn screenshot(name: &str) {
 
 #[test]
 fn the_app_underlines_suggests_and_fixes() {
-    let data = std::env::temp_dir().join(format!("oopskey-app-{}", std::process::id()));
-    std::fs::create_dir_all(&data).unwrap();
     let _browser =
         Browser::open("app", &format!("<textarea id=t spellcheck=false>{WRONG}</textarea>"));
     let reader = Reader::new().unwrap();
     wait_for("the browser", || package_field(&reader));
-    let process = Command::new(env!("CARGO_BIN_EXE_oopskey")).env("APPDATA", &data).spawn();
-    let _app = RunningApp(process.unwrap(), data);
+    let _app = run_app("app", "{}");
 
     wait_for("underlines", || shown(w!("OopskeyOverlay")));
     std::thread::sleep(Duration::from_millis(500));
@@ -331,4 +337,93 @@ fn the_app_underlines_suggests_and_fixes() {
     wait_for("the underlines to go", || shown(w!("OopskeyOverlay")).is_none().then_some(()));
     screenshot("4-done.png");
     assert!(same(&package_field(&reader).unwrap().text, RIGHT));
+}
+
+/// Types like a person, one key after the other.
+fn type_in(text: &str) {
+    for unit in text.encode_utf16() {
+        let event = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE | flags,
+                    ..Default::default()
+                },
+            },
+        };
+        let events = [event(KEYBD_EVENT_FLAGS(0)), event(KEYEVENTF_KEYUP)];
+        unsafe { SendInput(&events, size_of::<INPUT>() as i32) };
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn plain(text: &str) -> String {
+    text.replace('\u{a0}', " ").trim_end().to_owned()
+}
+
+/// Types into the focused field while the app corrects it, and takes a correction back.
+fn type_with_corrections(reader: &Reader) {
+    let text = || reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+    let becomes = |wanted: &str| {
+        let mut last = String::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(20) {
+            last = text();
+            if last == wanted {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{last:?} did not become {wanted:?}");
+    };
+    type_in("I recieved it and ");
+    becomes("I received it and");
+    // The caret is back where it was.
+    type_in("could of sent it. ");
+    becomes("I received it and could have sent it.");
+
+    type_in("We beleive it ");
+    becomes("I received it and could have sent it. We believe it");
+    for _ in 0..12 {
+        if text().contains("beleive") {
+            break;
+        }
+        press(&[VK_CONTROL, VIRTUAL_KEY(b'Z' as u16)]);
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    assert!(text().contains("beleive"), "{:?} after undoing", text());
+    std::thread::sleep(Duration::from_millis(3000));
+    assert!(text().contains("beleive"), "{:?} after a while", text());
+}
+
+#[test]
+fn corrects_while_typing() {
+    let _app = run_app("auto", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    for class in [w!("EDIT"), w!("RICHEDIT50W")] {
+        let _host = Host::new(class, multiline(), "");
+        // It takes a moment until the app has read its data and knows the field.
+        std::thread::sleep(Duration::from_millis(5000));
+        type_with_corrections(&reader);
+    }
+    for (name, tag) in [("auto-area", "textarea"), ("auto-div", "div contenteditable")] {
+        let close = tag.split(' ').next().unwrap();
+        let body = format!("<{tag} id=t spellcheck=false></{close}>");
+        let _browser = Browser::open(name, &body);
+        wait_for("the browser", || reader.focused());
+        std::thread::sleep(Duration::from_millis(3000));
+        type_with_corrections(&reader);
+    }
+}
+
+#[test]
+fn corrects_nothing_unless_asked_to() {
+    let _app = run_app("manual", "{}");
+    let reader = Reader::new().unwrap();
+    let _host = Host::new(w!("EDIT"), multiline(), "");
+    std::thread::sleep(Duration::from_millis(5000));
+    type_in("I recieved it and ");
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(plain(&reader.focused().unwrap().text), "I recieved it and");
 }

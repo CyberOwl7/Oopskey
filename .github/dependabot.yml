@@ -1,0 +1,8 @@
+# Oopskey gets its engine and all its correction data from Flickwort. When Flickwort's main branch has
+# something new, this opens a pull request that takes it over, and the tests say whether it still works.
+version: 2
+updates:
+  - package-ecosystem: gitsubmodule
+    directory: /
+    schedule:
+      interval: daily

@@ -1,6 +1,11 @@
 //! Flickwort's engine with its German and English data, which are part of the program.
 
-use flickwort_engine::{Context, Engine, Fix, Grammar, Keyboard, Net, Words, proofread};
+use std::ops::Range;
+
+use flickwort_engine::{
+    Context, Engine, Fix, Grammar, Keyboard, Mistake, Net, Verdict, Words, check, mend, mistakes,
+    proofread,
+};
 
 /// The keyboard that the text was typed on. Slips to a key next to the right one are likelier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,8 +107,33 @@ impl Engines {
 
     /// Finds what to fix in one paragraph. The first language is the likelier one.
     pub fn proofread(&self, languages: &[Language], text: &str) -> Vec<Fix> {
-        let engines: Vec<&Engine> = languages.iter().map(|l| self.engine(*l)).collect();
-        proofread(&engines, &self.grammar, text)
+        proofread(&self.engines(languages), &self.grammar, text)
+    }
+
+    /// The mistakes in a line that are known word by word.
+    pub fn mistakes(&self, language: Language, line: &str) -> Vec<Mistake> {
+        mistakes(line, language == Language::German, &|word| self.knows(language, word))
+    }
+
+    /// What is certainly the wrong word in a sentence that may still go on, and the right one.
+    pub fn mend(&self, languages: &[Language], text: &str) -> Vec<(Range<usize>, String)> {
+        let fixes = mend(&self.engines(languages), &self.grammar, text, false);
+        fixes.into_iter().map(|fix| (fix.range, fix.text)).collect()
+    }
+
+    /// The misspelled words that can only have been meant in one way, whatever the sentence says.
+    pub fn sure_spellings(
+        &self,
+        languages: &[Language],
+        text: &str,
+    ) -> Vec<(Range<usize>, String)> {
+        let checked = check(&self.engines(languages), text, 1);
+        let sure = checked.into_iter().filter(|w| w.is_certain && w.verdict == Verdict::Misspelled);
+        sure.filter_map(|w| Some((w.range, w.suggestions.into_iter().next()?))).collect()
+    }
+
+    fn engines(&self, languages: &[Language]) -> Vec<&Engine> {
+        languages.iter().map(|l| self.engine(*l)).collect()
     }
 
     fn engine(&self, language: Language) -> &Engine {
