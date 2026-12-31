@@ -211,6 +211,11 @@ impl Field {
         self.knows_positions() && !class.contains("omnibox") && !id.contains("urlbar")
     }
 
+    fn is_rich_text(&self) -> bool {
+        let class = unsafe { self.element.CurrentClassName() };
+        class.is_ok_and(|class| string(class).to_lowercase().contains("richedit"))
+    }
+
     /// Corrects what was typed just before the caret, and puts the caret back.
     pub fn correct(&self, correction: &Correction) -> bool {
         let Access::Ranges { pattern, .. } = &self.access else {
@@ -224,12 +229,16 @@ impl Field {
                 return false;
             }
             system::end_undo_step();
+            // Rich text boxes ignore arrow keys that come right behind text.
+            let has_arrows = !self.is_rich_text();
             let mut keys = typed(&correction.right);
-            keys.extend((0..correction.behind).flat_map(|_| press(VK_RIGHT)));
+            if has_arrows {
+                keys.extend((0..correction.behind).flat_map(|_| press(VK_RIGHT)));
+            }
             if SendInput(&keys, size_of::<INPUT>() as i32) != keys.len() as u32 {
                 return false;
             }
-            put_caret_back(pattern, correction);
+            put_caret_back(pattern, correction, has_arrows);
             system::end_undo_step();
             true
         }
@@ -328,14 +337,20 @@ fn holds(range: &Range, text: &str) -> bool {
     unsafe { range.GetText(limit) }.is_ok_and(|found| string(found) == text)
 }
 
-/// Rich text boxes ignore arrow keys that come right behind text. There the caret is still behind
-/// the correction once that has arrived, and has to be moved in another way.
-unsafe fn put_caret_back(pattern: &IUIAutomationTextPattern, correction: &Correction) {
+/// Waits until the caret is back behind everything that was typed. Without arrow keys, or where they
+/// are ignored, it is still behind the correction once that has arrived, and has to be moved in
+/// another way. That has to be quick, because the next key goes to where the caret is.
+unsafe fn put_caret_back(
+    pattern: &IUIAutomationTextPattern,
+    correction: &Correction,
+    has_arrows: bool,
+) {
+    let (tries, wait, enough) = if has_arrows { (15, 15, 2) } else { (100, 2, 1) };
     let stuck = correction.start + correction.right.chars().count();
     let wanted = stuck + correction.behind;
     let mut times_stuck = 0;
-    for _ in 0..15 {
-        std::thread::sleep(Duration::from_millis(15));
+    for _ in 0..tries {
+        std::thread::sleep(Duration::from_millis(wait));
         let Some(visible) = (unsafe { visible_range(pattern) }) else { return };
         let caret = unsafe { caret_in(pattern, &visible) };
         if caret == Some((wanted, false)) {
@@ -347,7 +362,7 @@ unsafe fn put_caret_back(pattern: &IUIAutomationTextPattern, correction: &Correc
             .is_ok_and(|text| text[byte_index(&text, correction.start)..].starts_with(right));
         times_stuck =
             if has_arrived && caret == Some((stuck, false)) { times_stuck + 1 } else { 0 };
-        if times_stuck == 2 {
+        if times_stuck == enough {
             if let Some(range) = unsafe { place(&visible, wanted) } {
                 let _ = unsafe { range.Select() };
             }

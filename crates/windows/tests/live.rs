@@ -370,17 +370,23 @@ fn type_with_corrections(name: &str, (wrong, right): (&str, &str), reader: &Read
         let text = reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
         text.strip_prefix("Hello. ").map(str::to_owned).unwrap_or(text)
     };
+    let caret_is_at_end = || {
+        reader.focused().is_some_and(|field| {
+            let before: String = field.text.chars().take(field.caret.unwrap_or(0)).collect();
+            plain(&before) == plain(&field.text)
+        })
+    };
     let becomes = |wanted: &str| {
         let mut last = String::new();
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(20) {
             last = text();
-            if last == wanted {
+            if last == wanted && caret_is_at_end() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        panic!("{last:?} did not become {wanted:?} in {name}");
+        panic!("{last:?} did not become {wanted:?} with the caret behind it in {name}");
     };
     type_in("I recieved it and ");
     becomes("I received it and");
