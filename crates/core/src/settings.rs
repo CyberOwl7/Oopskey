@@ -16,6 +16,9 @@ pub struct Settings {
     /// Correct certain mistakes while typing, without asking.
     #[serde(default)]
     pub auto_correct: bool,
+    /// Do nothing in windows that Beckon says are games.
+    #[serde(default = "yes")]
+    pub pause_in_games: bool,
     /// Program file names that Oopskey leaves alone.
     #[serde(default = "default_excluded")]
     pub excluded_apps: Vec<String>,
@@ -54,6 +57,7 @@ impl Default for Settings {
             english: true,
             unsure_suggestions: false,
             auto_correct: false,
+            pause_in_games: true,
             excluded_apps: default_excluded(),
         }
     }

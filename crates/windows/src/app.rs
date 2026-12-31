@@ -16,6 +16,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
+use crate::beckon::{self, Answer};
 use crate::overlay::{self, Overlay};
 use crate::popup::{Action, Card, contains};
 use crate::system;
@@ -45,6 +46,7 @@ const MENU_QUIT: usize = 7;
 const MENU_GERMAN: usize = 8;
 const MENU_ENGLISH: usize = 9;
 const MENU_AUTO: usize = 10;
+const MENU_GAMES: usize = 11;
 
 struct App {
     main: HWND,
@@ -455,6 +457,17 @@ fn show_menu(window: HWND) {
             let label = HSTRING::from(format!("Check in {}", name.replace('&', "&&")));
             let _ = AppendMenuW(menu, ticked(!settings.is_excluded(&app)), MENU_APP, &label);
         }
+        match beckon::state() {
+            Answer::NotRunning => {}
+            Answer::TooOld => {
+                let label = w!("Pause in games (needs a newer Beckon)");
+                let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, MENU_GAMES, label);
+            }
+            _ => {
+                let games = ticked(settings.pause_in_games);
+                let _ = AppendMenuW(menu, games, MENU_GAMES, w!("Pause in games"));
+            }
+        }
         let auto = ticked(settings.auto_correct);
         let _ = AppendMenuW(menu, auto, MENU_AUTO, w!("Correct mistakes automatically"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_NEXT, w!("Fix nearest mistake\tCtrl+Alt+O"));
@@ -501,6 +514,9 @@ fn show_menu(window: HWND) {
         }
         MENU_AUTO => {
             with_app(|app| app.change_settings(|s| s.auto_correct = !s.auto_correct));
+        }
+        MENU_GAMES => {
+            with_app(|app| app.change_settings(|s| s.pause_in_games = !s.pause_in_games));
         }
         MENU_UNSURE => {
             with_app(|app| {

@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use oopskey::reader::{Field, Reader};
@@ -438,6 +439,64 @@ fn corrects_while_typing() {
         std::thread::sleep(Duration::from_millis(3000));
         type_with_corrections(name, words, &reader);
     }
+}
+
+/// What the stand-in for Beckon says about every window: 2 for a game, 1 for none, 0 for a Beckon
+/// that doesn't know the question.
+static VERDICT: AtomicIsize = AtomicIsize::new(0);
+
+unsafe extern "system" fn beckon_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if m == RegisterWindowMessageW(w!("Beckon.IsGame")) {
+            return LRESULT(VERDICT.load(Ordering::SeqCst));
+        }
+        DefWindowProcW(w, m, wp, lp)
+    }
+}
+
+/// A window that looks like Beckon's to other programs.
+fn stand_in_for_beckon() -> Host {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || unsafe {
+        let class = w!("Beckon.Main");
+        let description = WNDCLASSW {
+            lpfnWndProc: Some(beckon_proc),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        RegisterClassW(&description);
+        let style = WS_EX_TOOLWINDOW;
+        let window =
+            CreateWindowExW(style, class, None, WS_POPUP, 0, 0, 0, 0, None, None, None, None);
+        sender.send(window.unwrap().0 as isize).unwrap();
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            DispatchMessageW(&message);
+        }
+    });
+    Host(receiver.recv().unwrap())
+}
+
+#[test]
+fn keeps_still_in_games_that_beckon_recognizes() {
+    let _host = Host::new(w!("EDIT"), multiline(), WRONG);
+    let _beckon = stand_in_for_beckon();
+    let underlines = || shown(w!("OopskeyOverlay"));
+    let gone = || underlines().is_none().then_some(());
+    {
+        let _app = run_app("games", "{}");
+        // A Beckon that can't tell changes nothing.
+        wait_for("underlines beside an old Beckon", underlines);
+        VERDICT.store(2, Ordering::SeqCst);
+        wait_for("the underlines to go in a game", gone);
+        std::thread::sleep(Duration::from_millis(3000));
+        assert!(underlines().is_none());
+        VERDICT.store(1, Ordering::SeqCst);
+        wait_for("underlines after the game", underlines);
+    }
+    VERDICT.store(2, Ordering::SeqCst);
+    let _app = run_app("no-games", r#"{"pause_in_games":false}"#);
+    wait_for("underlines in a game when pausing is off", underlines);
 }
 
 #[test]
