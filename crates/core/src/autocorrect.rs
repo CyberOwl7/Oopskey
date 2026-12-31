@@ -151,28 +151,7 @@ impl AutoCorrect {
     }
 }
 
+/// Whether one press of an arrow key goes over it. Web pages have "\u{a0}" for a space at the end.
 fn is_plain(c: &char) -> bool {
-    c.is_ascii_graphic()
-        || *c == ' '
-        || matches!(
-            c,
-            'ä' | 'ö'
-                | 'ü'
-                | 'Ä'
-                | 'Ö'
-                | 'Ü'
-                | 'ß'
-                | '’'
-                | '„'
-                | '“'
-                | '”'
-                | '–'
-                | '…'
-                | '€'
-                | 'é'
-                | 'è'
-                | 'à'
-                | 'ê'
-                | 'ç'
-        )
+    c.is_ascii_graphic() || " \u{a0}äöüÄÖÜß’„“”–…€éèàêç".contains(*c)
 }

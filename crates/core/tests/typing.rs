@@ -46,6 +46,7 @@ fn corrects_what_was_just_typed() {
         ("We percieve it ", "We perceive it "),
         ("We definately need it ", "We definitely need it "),
         ("Das ist nähmlich so ", "Das ist nämlich so "),
+        ("I recieved it and\u{a0}", "I received it and\u{a0}"),
         ("i think so ", "I think so "),
         ("Das ist warscheinlich viel leicht so. ", "Das ist wahrscheinlich vielleicht so. "),
         ("Wegen dem schlechten Wetter blieb ich. ", "Wegen des schlechten Wetters blieb ich. "),
