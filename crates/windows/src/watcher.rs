@@ -227,7 +227,7 @@ impl Watcher {
                 && !now.has_selection
                 && self.reader.is_same_field(&now, field)
         };
-        if self.reader.focused().is_some_and(is_same) && is_pause() && Field::correct(&correction) {
+        if self.reader.focused().is_some_and(is_same) && is_pause() && field.correct(&correction) {
             self.expected = Some((self.auto.made(correction), Instant::now()));
         }
     }
