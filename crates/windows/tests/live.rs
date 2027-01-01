@@ -11,6 +11,7 @@ use oopskey::reader::{Field, Reader};
 use oopskey_core::{Checker, Layout, Settings};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
@@ -611,4 +612,74 @@ fn corrects_while_typing_goes_on() {
     type_in("I recieved it and ");
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(text(), "I received it and", "with a mouse that moves");
+}
+
+/// A keyboard hook like the ones of Beckon and AutoHotkey. Windows asks it about every single key, and
+/// while there is one, keys that are sent together don't stay together.
+struct KeyboardHook(u32);
+
+impl KeyboardHook {
+    fn install() -> Self {
+        unsafe extern "system" fn look_at(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+            std::thread::sleep(Duration::from_millis(2));
+            unsafe { CallNextHookEx(None, code, w, l) }
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(look_at), None, 0).unwrap();
+            sender.send(GetCurrentThreadId()).unwrap();
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {}
+            UnhookWindowsHookEx(hook).unwrap();
+        });
+        Self(receiver.recv().unwrap())
+    }
+}
+
+impl Drop for KeyboardHook {
+    fn drop(&mut self) {
+        let _ = unsafe { PostThreadMessageW(self.0, WM_QUIT, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// A key that is pressed while a correction is on its way must come after it, not into it.
+#[test]
+fn keeps_keys_in_order_beside_a_keyboard_hook() {
+    const SENTENCES: [(&str, &str); 4] = [
+        (
+            "I definately need it and we see beer soon. ",
+            "I definitely need it and we see beer soon.",
+        ),
+        ("We recieved teh book too. ", "We received the book too."),
+        ("It is wierd to me but good food. ", "It is weird to me but good food."),
+        ("They will come tommorow and agree soon. ", "They will come tomorrow and agree soon."),
+    ];
+    let _hook = KeyboardHook::install();
+    let _app = run_app("hook", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let try_it = |name: &str| {
+        std::thread::sleep(Duration::from_millis(4000));
+        let mut wanted = String::new();
+        for (wrong, right) in SENTENCES.iter().cycle().take(8) {
+            // The same words again would be one long text in the end.
+            if wanted.len() > 150 {
+                press(&[VK_CONTROL, VIRTUAL_KEY(b'A' as u16)]);
+                tap(VK_DELETE);
+                wanted.clear();
+                std::thread::sleep(Duration::from_millis(1000));
+            }
+            type_with_gaps(wrong, &[45, 35, 50, 40, 60]);
+            wanted = format!("{wanted} {right}").trim_start().to_owned();
+            std::thread::sleep(Duration::from_millis(2000));
+            let text = reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+            assert_eq!(text, wanted, "in {name}");
+        }
+    };
+    {
+        let _host = Host::new(w!("EDIT"), multiline(), "");
+        try_it("EDIT");
+    }
+    let _browser = Browser::open("hook", "<textarea id=t spellcheck=false></textarea>");
+    wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
+    try_it("textarea");
 }
