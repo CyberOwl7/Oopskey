@@ -137,7 +137,8 @@ fn fix_all(reader: &Reader) {
         });
         let issue = checker.check(&field.text).remove(0);
         let range = field.locate(&issue).expect("the word was not found in the field");
-        assert_ne!(field.rects(&range), [], "{issue:?} is not on screen");
+        // A browser may have the text of a new page before it shows it. The app looks again, too.
+        wait_for("the word on screen", || (!field.rects(&range).is_empty()).then_some(()));
         assert!(field.apply(&issue, Some(&range), &issue.fixes[0].replacement), "{issue:?}");
     }
 }
