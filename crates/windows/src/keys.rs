@@ -21,6 +21,7 @@ pub const OWN: usize = 0x4F6F_7073;
 #[derive(Default)]
 struct Counts {
     letters: AtomicUsize,
+    backspaces: AtomicUsize,
     others: AtomicUsize,
     /// When the last one was pressed, as `GetTickCount` has it.
     last: AtomicU32,
@@ -37,7 +38,9 @@ pub struct Keys(Arc<Counts>);
 pub struct Pressed {
     /// Keys that type one character each.
     pub letters: usize,
-    /// All that may do anything else, such as Backspace and the arrows.
+    /// How often Backspace alone was pressed, which takes one character away.
+    pub backspaces: usize,
+    /// All that may do anything else, such as the arrows.
     pub others: usize,
 }
 
@@ -67,6 +70,7 @@ impl Keys {
         unsafe { SendMessageW(window, WM_CATCH_UP, None, None) };
         Pressed {
             letters: self.0.letters.load(Ordering::SeqCst),
+            backspaces: self.0.backspaces.load(Ordering::SeqCst),
             others: self.0.others.load(Ordering::SeqCst),
         }
     }
@@ -98,6 +102,7 @@ impl Counts {
             // Shift, Ctrl, Alt, Windows and the locks do nothing alone.
             0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0x90 | 0x91 | 0xA0..=0xA5 | 0xFF => return,
             0x20 | 0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xE2 | 0xE7 if !is_shortcut => &self.letters,
+            0x08 if !is_shortcut => &self.backspaces,
             _ => &self.others,
         };
         self.last.store(unsafe { GetTickCount() }, Ordering::SeqCst);

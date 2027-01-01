@@ -684,3 +684,33 @@ fn keeps_keys_in_order_beside_a_keyboard_hook() {
     wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
     try_it("textarea");
 }
+
+/// Fast typists leave no gap, and everybody presses Backspace now and then.
+#[test]
+fn corrects_without_a_pause() {
+    let _app = run_app("fast", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let text = || reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+    let try_it = |name: &str| {
+        std::thread::sleep(Duration::from_millis(4000));
+        for before in ["", "I received it and then we saw him again. "] {
+            type_in("I recievw");
+            tap(VK_BACK);
+            std::thread::sleep(Duration::from_millis(40));
+            type_in("ed it and then we saw him");
+            let early = text();
+            let wanted = format!("{before}I received it and then");
+            assert!(early.starts_with(&wanted), "{early:?} right after typing in {name}");
+            type_in(" again. ");
+            std::thread::sleep(Duration::from_millis(1500));
+            assert_eq!(text(), format!("{wanted} we saw him again."), "in {name}");
+        }
+    };
+    {
+        let _host = Host::new(w!("EDIT"), multiline(), "");
+        try_it("EDIT");
+    }
+    let _browser = Browser::open("fast", "<textarea id=t spellcheck=false></textarea>");
+    wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
+    try_it("textarea");
+}

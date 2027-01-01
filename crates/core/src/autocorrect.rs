@@ -31,6 +31,15 @@ impl Correction {
     fn end(&self) -> usize {
         self.start + self.wrong.chars().count()
     }
+
+    /// How many letters at the start are right already. They need not be typed again.
+    pub fn kept(&self) -> usize {
+        self.wrong
+            .chars()
+            .zip(self.right.chars())
+            .take_while(|(wrong, right)| wrong == right)
+            .count()
+    }
 }
 
 /// How to tell whether a correction is in the field: the text around it before and after.
@@ -59,7 +68,7 @@ impl AutoCorrect {
     }
 
     /// Takes over what is in the field now. If a correction was just taken back, this is what came
-    /// back: the mistake and what was behind it then.
+    /// back: the mistake from its first wrong letter on, and what was behind it then.
     pub fn follow(&mut self, text: &str) -> Option<String> {
         let new: Vec<char> = text.chars().collect();
         if new == self.text {
@@ -96,7 +105,7 @@ impl AutoCorrect {
         self.refused.extend(refused.iter().map(|correction| correction.wrong.to_lowercase()));
         let last = refused.last()?;
         let end = (last.end() + last.behind).min(self.text.len());
-        Some(self.text[last.start..end].iter().collect())
+        Some(self.text[(last.start + last.kept()).min(end)..end].iter().collect())
     }
 
     /// The next thing to correct, with the caret at `caret`. `rests` says that nothing was typed for a

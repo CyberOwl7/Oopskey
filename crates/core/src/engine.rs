@@ -1,11 +1,14 @@
 //! Flickwort's engine with its German and English data, which are part of the program.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use flickwort_engine::{
-    Context, Engine, Fix, Grammar, Keyboard, Mistake, Net, Reader, Verdict, Words, check, mend,
-    mistakes, proofread,
+    Context, Engine, Fix, Grammar, Keyboard, Mistake, Net, Reader, Verdict, Words, check,
+    language_of, mend, mistakes, proofread,
 };
+
+use crate::near::{common_words, near_pairs, near_words};
 
 /// The keyboard that the text was typed on. Slips to a key next to the right one are likelier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,9 +50,9 @@ macro_rules! pack {
 }
 
 macro_rules! engine {
-    ($code:literal) => {
+    ($code:literal, $words:expr) => {
         load(
-            include_str!(concat!("../../../vendor/flickwort/engine/words/words_", $code, ".txt")),
+            $words,
             data!("context_", $code, ".bin"),
             data!("net_", $code, ".bin"),
             &[pack!("tech", $code), pack!("internet", $code), pack!("gaming", $code)],
@@ -68,10 +71,17 @@ fn load(words: &str, context: &'static [u8], net: &'static [u8], packs: &[&str])
     engine
 }
 
+const GERMAN_WORDS: &str = include_str!("../../../vendor/flickwort/engine/words/words_de.txt");
+const ENGLISH_WORDS: &str = include_str!("../../../vendor/flickwort/engine/words/words_en.txt");
+/// How often a word is used that is in most texts. There are a few hundred of them.
+const EVERYDAY: f32 = 5.3;
+
 pub struct Engines {
     german: Engine,
     english: Engine,
     grammar: Grammar,
+    /// In small letters, for each language.
+    everyday: [HashSet<String>; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -84,14 +94,15 @@ impl Engines {
     pub fn load(layout: Layout) -> Self {
         // Each takes a moment, and they don't need each other.
         let (mut german, mut english, grammar) = std::thread::scope(|scope| {
-            let german = scope.spawn(|| engine!("de"));
-            let english = scope.spawn(|| engine!("en"));
+            let german = scope.spawn(|| engine!("de", GERMAN_WORDS));
+            let english = scope.spawn(|| engine!("en", ENGLISH_WORDS));
             let grammar = Grammar::read(data!("grammar.bin")).expect("the network fits the engine");
             (german.join().unwrap(), english.join().unwrap(), grammar)
         });
         german.set_keyboard(layout.keyboard());
         english.set_keyboard(layout.keyboard());
-        Self { german, english, grammar }
+        let everyday = [GERMAN_WORDS, ENGLISH_WORDS].map(|words| common_words(words, EVERYDAY));
+        Self { german, english, grammar, everyday }
     }
 
     /// Words that are right in both languages.
@@ -99,6 +110,33 @@ impl Engines {
         for engine in [&mut self.german, &mut self.english] {
             engine.set_learned(words.iter().map(String::as_str));
         }
+    }
+
+    /// Whether it is one of the words that are everywhere, like "this".
+    pub fn is_everyday(&self, languages: &[Language], word: &str) -> bool {
+        let word = word.to_lowercase();
+        languages.iter().any(|language| self.everyday[*language as usize].contains(&word))
+    }
+
+    /// The language of the last sentence in `text`. Its letters count too, if most words are unknown.
+    pub fn language_of(&self, languages: &[Language], text: &str) -> Option<Language> {
+        language_of(&self.engines(languages), text).map(|index| languages[index])
+    }
+
+    /// The words that are closest to a misspelled one, best first.
+    pub fn near_words(&self, language: Language, wrong: &str, limit: usize) -> Vec<&'static str> {
+        near_words(word_list(language), wrong, limit)
+    }
+
+    /// Two common words that lost the space and a letter between them, the most common ones first.
+    pub fn near_pairs(&self, language: Language, wrong: &str) -> Vec<String> {
+        near_pairs(word_list(language), wrong)
+    }
+
+    /// Whether the word at `range` is right as it is.
+    pub fn is_right(&self, languages: &[Language], text: &str, range: Range<usize>) -> bool {
+        let checked = check(&self.engines(languages), text, 1);
+        checked.iter().any(|word| word.range == range && word.verdict == Verdict::Right)
     }
 
     pub fn knows(&self, language: Language, word: &str) -> bool {
@@ -147,5 +185,12 @@ impl Engines {
             Language::German => &self.german,
             Language::English => &self.english,
         }
+    }
+}
+
+fn word_list(language: Language) -> &'static str {
+    match language {
+        Language::German => GERMAN_WORDS,
+        Language::English => ENGLISH_WORDS,
     }
 }
