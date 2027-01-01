@@ -302,7 +302,7 @@ unsafe fn accepts_typing(element: &IUIAutomationElement, document: &Range) -> bo
     }
 }
 
-/// One range from the first visible paragraph to the last visible text.
+/// One range from the first visible paragraph to the last one.
 unsafe fn visible_range(pattern: &IUIAutomationTextPattern) -> Option<Range> {
     let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
     unsafe {
@@ -319,6 +319,13 @@ unsafe fn visible_range(pattern: &IUIAutomationTextPattern) -> Option<Range> {
             && paragraph.CompareEndpoints(start, &whole, start).is_ok_and(|d| d < 0)
         {
             let _ = whole.MoveEndpointByRange(start, &paragraph, start);
+        }
+        // The same at the end. Rich text boxes also leave out the line that was just begun.
+        if let Ok(paragraph) = last.Clone()
+            && paragraph.ExpandToEnclosingUnit(TextUnit_Paragraph).is_ok()
+            && paragraph.CompareEndpoints(end, &whole, end).is_ok_and(|d| d > 0)
+        {
+            let _ = whole.MoveEndpointByRange(end, &paragraph, end);
         }
         Some(whole)
     }
