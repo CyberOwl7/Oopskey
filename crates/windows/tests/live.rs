@@ -422,6 +422,8 @@ fn type_with_corrections(name: &str, (wrong, right): (&str, &str), reader: &Read
 
     type_in(&format!("We {wrong} it "));
     becomes(&format!("I received it and could have sent it. We {right} it"));
+    // It was corrected right behind the word, so what was typed after that may go along with it.
+    let wrong = wrong.split(' ').next().unwrap();
     let mut steps = Vec::new();
     for _ in 0..12 {
         press(&[VK_CONTROL, VIRTUAL_KEY(b'Z' as u16)]);
@@ -728,7 +730,7 @@ fn corrects_searches_in_the_address_bar() {
     let reader = Reader::new().unwrap();
     wait_for("the browser", || package_field(&reader));
     for (typed, wanted) in [
-        ("how I recieved my frist letter ", "how I received my first letter"),
+        ("how I recieved my wierd letter ", "how I received my weird letter"),
         ("example.com/recieved teh ", "example.com/recieved teh"),
     ] {
         press(&[VK_CONTROL, VIRTUAL_KEY(b'L' as u16)]);
