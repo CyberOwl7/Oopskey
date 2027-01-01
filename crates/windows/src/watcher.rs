@@ -30,6 +30,8 @@ const LONG_BREATH: Duration = Duration::from_millis(350);
 const LATE: Duration = Duration::from_millis(1000);
 /// After this long without a change, a mark behind a word finishes the sentence.
 const REST: Duration = Duration::from_millis(600);
+/// After this long, a field counts as a new one.
+const AWAY: Duration = Duration::from_secs(3);
 /// This many corrections in a row may go wrong before a window gets no more.
 const MOST_FAILURES: usize = 3;
 /// How long an answer about the window in front counts. A game may go full screen later.
@@ -91,6 +93,8 @@ pub struct Watcher {
     auto: AutoCorrect,
     /// The last correction and when it was made, until the field shows it.
     expected: Option<(Made, Instant)>,
+    /// The window with the field that `auto` knows, and when it was last looked at.
+    last: Option<(isize, Instant)>,
     keys: Option<Keys>,
     /// Whether text appears without keys, as from a screen keyboard or dictation.
     types_without_keys: bool,
@@ -134,6 +138,7 @@ impl Watcher {
             last_look: Instant::now(),
             auto: AutoCorrect::default(),
             expected: None,
+            last: None,
             keys: None,
             types_without_keys: false,
             pressed: None,
@@ -231,7 +236,7 @@ impl Watcher {
         let same_field =
             self.field.as_ref().is_some_and(|old| self.reader.is_same_field(old, &field));
         let same_text = same_field && self.field.as_ref().is_some_and(|old| old.text == field.text);
-        if !same_field {
+        if !same_field && !self.returns_to(&field) {
             self.auto.enter(&field.text);
             self.settled = None;
             self.expected = None;
@@ -255,7 +260,19 @@ impl Watcher {
         }
         self.publish(&field);
         self.auto_correct(&field);
+        self.last = Some((self.window, Instant::now()));
         self.field = Some(field);
+    }
+
+    /// Whether this is the field from a moment ago. Browsers make a new one of it at times, or have
+    /// none for an instant. What was typed before that still counts.
+    fn returns_to(&self, field: &Field) -> bool {
+        let known = self.auto.text();
+        let is_recent =
+            |(window, at): (isize, Instant)| window == self.window && at.elapsed() < AWAY;
+        self.last.is_some_and(is_recent)
+            && !known.trim().is_empty()
+            && with_plain_spaces(&field.text).starts_with(with_plain_spaces(&known).trim_end())
     }
 
     /// Whether the window in front is a game, in which Oopskey keeps still.

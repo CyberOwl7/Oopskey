@@ -237,22 +237,18 @@ impl Field {
         // Web pages turn a space into this one where they need it.
         let behind = behind.take(correction.behind).map(|c| if c == '\u{a0}' { ' ' } else { c });
         let right = format!("{}{}", correction.right, behind.collect::<String>());
-        // Rich text boxes ignore a Shift key that is not really held, but can be told what to select.
-        let is_rich_text = self.is_rich_text();
-        let mut keys = Vec::new();
-        if !is_rich_text {
-            keys.push(key(VK_SHIFT, 0, KEYBD_EVENT_FLAGS(0)));
-            keys.extend((0..length).flat_map(|_| press(VK_LEFT)));
-            keys.push(key(VK_SHIFT, 0, KEYEVENTF_KEYUP));
-        }
-        keys.extend(typed(&right));
         system::end_undo_step();
+        // Rich text boxes ignore arrow keys that come this fast, but can be told what to change.
+        if self.is_rich_text() {
+            return system::replace_before_caret(length, &right, is_quiet);
+        }
+        let mut keys = vec![key(VK_SHIFT, 0, KEYBD_EVENT_FLAGS(0))];
+        keys.extend((0..length).flat_map(|_| press(VK_LEFT)));
+        keys.push(key(VK_SHIFT, 0, KEYEVENTF_KEYUP));
+        keys.extend(typed(&right));
         // Everything that takes time is done, so the next key can hardly come before these.
         if !is_quiet() {
             return false;
-        }
-        if is_rich_text && !system::select_before_caret(length) {
-            return self.replace(correction);
         }
         let sent = unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
         sent == keys.len() as u32

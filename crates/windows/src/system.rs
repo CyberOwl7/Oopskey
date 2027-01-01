@@ -11,7 +11,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::Controls::{EM_GETSEL, EM_SETSEL};
+use windows::Win32::UI::Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -97,18 +97,19 @@ pub fn end_undo_step() {
     }
 }
 
-/// Selects this many characters before the caret of a rich text box.
-pub fn select_before_caret(count: usize) -> bool {
+/// Puts `text` in place of this many characters before the caret of a rich text box. Keys that wait
+/// in its queue come after that. `is_quiet` is asked at the last moment.
+pub fn replace_before_caret(count: usize, text: &str, is_quiet: impl Fn() -> bool) -> bool {
     let Some(window) = rich_text_box() else { return false };
+    let text = HSTRING::from(text);
     // The start and the end, or all ones if the text is too long for that.
-    let selection =
-        || ask(window, EM_GETSEL, 0, 0).map(|both| (both & 0xFFFF, both >> 16 & 0xFFFF));
-    let Some((start, end)) = selection() else { return false };
-    if start != end || end == 0xFFFF || count > end {
+    let Some(both) = ask(window, EM_GETSEL, 0, 0) else { return false };
+    let (start, end) = (both & 0xFFFF, both >> 16 & 0xFFFF);
+    if start != end || end == 0xFFFF || count > end || !is_quiet() {
         return false;
     }
-    ask(window, EM_SETSEL, end - count, end as isize);
-    selection() == Some((end - count, end))
+    ask(window, EM_SETSEL, end - count, end as isize).is_some()
+        && ask(window, EM_REPLACESEL, 1, text.as_ptr() as isize).is_some()
 }
 
 /// The keyboard of the window in front. Any German one has Y and Z swapped, others mostly don't.
