@@ -1,0 +1,24 @@
+name: Repeat
+on: { push: { branches: [tmp-repeat] } }
+permissions: { contents: read }
+jobs:
+  repeat:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5] } }
+    steps:
+      - uses: actions/checkout@v6
+        with: { submodules: true, persist-credentials: false }
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: diag-${{ hashFiles('Cargo.lock') }}
+          restore-keys: test-
+      - shell: pwsh
+        run: |
+          cargo test --release -p oopskey --test live --no-run
+          $bad = 0
+          1..3 | % { cargo test --release -p oopskey --test live corrects_while -- --test-threads=1; if ($LASTEXITCODE) { $bad++ } }
+          echo "FAILED RUNS $bad"; exit $bad
