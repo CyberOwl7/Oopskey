@@ -730,14 +730,15 @@ fn corrects_searches_in_the_address_bar() {
     let reader = Reader::new().unwrap();
     wait_for("the browser", || package_field(&reader));
     for (typed, wanted) in [
-        ("how I recieved my wierd letter ", "how I received my weird letter"),
+        ("how I recieved my seperate letter ", "how I received my separate letter"),
         ("example.com/recieved teh ", "example.com/recieved teh"),
     ] {
         press(&[VK_CONTROL, VIRTUAL_KEY(b'L' as u16)]);
         std::thread::sleep(Duration::from_millis(1000));
         type_with_gaps(typed, &[90, 60, 120]);
         std::thread::sleep(Duration::from_millis(1500));
-        let text = reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
-        assert_eq!(text, wanted);
+        let field = reader.focused().expect("the address bar has the focus");
+        let state = (field.caret, field.has_selection);
+        assert_eq!(plain(&field.text), wanted, "{:?} {state:?}", field.text);
     }
 }
