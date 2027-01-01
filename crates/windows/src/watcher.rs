@@ -114,7 +114,6 @@ pub struct Watcher {
     counted: Option<Pressed>,
     /// How many letters were typed since `auto` last saw the text.
     fresh: usize,
-    trace: String,
     /// What was pressed when a field surely showed everything, and where the caret was then.
     settled: Option<(Pressed, usize)>,
     /// How many corrections in a row went wrong.
@@ -161,7 +160,6 @@ impl Watcher {
             pressed: None,
             counted: None,
             fresh: 0,
-            trace: String::new(),
             settled: None,
             failures: 0,
             is_unsuited: false,
@@ -254,11 +252,7 @@ impl Watcher {
         // The first look at a field can come late, after much was typed in it.
         self.counted = self.counted.or(pressed);
         let asked = Instant::now();
-        let read = self.reader.focused();
-        if asked.elapsed() > Duration::from_millis(300) || read.is_none() && self.field.is_some() {
-            eprintln!("TRACE read took {:?} some={}", asked.elapsed(), read.is_some());
-        }
-        let Some(field) = read else {
+        let Some(field) = self.reader.focused() else {
             // Letters typed while nothing can be typed into are commands. But an app that is too
             // busy to answer may well have a field.
             let was_field = self.last.is_some_and(|(_, at)| at.elapsed() < AWAY);
@@ -273,7 +267,6 @@ impl Watcher {
         let same_text = same_field && self.field.as_ref().is_some_and(|old| old.text == field.text);
         let is_new = !same_field && !self.returns_to(&field);
         if is_new {
-            eprintln!("TRACE enter {:?} had {:?}", field.text, self.auto.text());
             self.auto.enter(&field.text);
             self.settled = None;
             self.expected = None;
@@ -393,22 +386,6 @@ impl Watcher {
             }
         }
         let is_wanted = self.settings.auto_correct && !self.is_unsuited;
-        {
-            let shows = field.caret.is_some_and(|caret| self.shows_all_that_was_typed(caret));
-            let now = format!(
-                "unsuited={} selection={} caret={:?} shows={shows} prose={} without={} {}",
-                self.is_unsuited,
-                field.has_selection,
-                field.caret,
-                field.is_for_prose(),
-                self.types_without_keys,
-                self.auto.trace()
-            );
-            if now != self.trace {
-                eprintln!("TRACE {now}");
-                self.trace = now;
-            }
-        }
         let Some(caret) = field.caret.filter(|_| is_wanted && !field.has_selection) else {
             return;
         };
@@ -425,14 +402,9 @@ impl Watcher {
         // What is typed from here on comes after the correction, so there is no need for a pause.
         let hold = Hold::start();
         let pause = if hold.is_some() { Duration::ZERO } else { BREATH };
-        let Some((field, correction)) = self.catch_up(field, correction) else {
-            eprintln!("TRACE catch_up gave up {:?} {:?}", self.pressed, self.settled);
-            return;
-        };
+        let Some((field, correction)) = self.catch_up(field, correction) else { return };
         let is_quiet = || self.no_key_since_look(pause) && !system::holds_modifier();
-        let sent = field.correct(&correction, is_quiet);
-        eprintln!("TRACE correct {correction:?} sent={sent}");
-        if sent {
+        if field.correct(&correction, is_quiet) {
             if let Some((_, place)) = &mut self.settled {
                 let (new, old) =
                     (correction.right.chars().count(), correction.wrong.chars().count());

@@ -42,26 +42,6 @@ jobs:
           path: shots
           if-no-files-found: ignore
 
-  trace:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        copy: [1, 2, 3, 4, 5, 6]
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          submodules: true
-          persist-credentials: false
-      - uses: actions/cache/restore@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: test-${{ hashFiles('Cargo.lock') }}
-      - run: cargo test --release -p oopskey --test live -- --test-threads=1 --ignored trace_repeats
-
   package:
     runs-on: windows-latest
     timeout-minutes: 45

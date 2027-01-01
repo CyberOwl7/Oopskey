@@ -796,35 +796,3 @@ fn corrects_grammar_after_a_sentence() {
         try_it(name);
     }
 }
-
-#[test]
-#[ignore]
-fn trace_repeats() {
-    let mut bad = 0;
-    for round in 0..16 {
-        let _app = run_app("trace", r#"{"auto_correct":true}"#);
-        let reader = Reader::new().unwrap();
-        std::thread::sleep(Duration::from_millis(1500));
-        let to_end = "onfocus=\"setTimeout(()=>{getSelection().selectAllChildren(t);getSelection().collapseToEnd()})\"";
-        let body =
-            format!("<div contenteditable id=t spellcheck=false {to_end}>Hello.&nbsp;</div>");
-        eprintln!("TRACE begin {round}");
-        let _browser = Browser::open("trace", &body);
-        wait_for("the browser", || {
-            reader
-                .focused()
-                .filter(|field| field.text.starts_with("Hello.") && field.caret == Some(7))
-        });
-        std::thread::sleep(Duration::from_millis(3000));
-        type_in("I recieved it and ");
-        std::thread::sleep(Duration::from_millis(6000));
-        let field = reader.focused();
-        let ok = field.as_ref().is_some_and(|field| field.text.contains("received"));
-        bad += usize::from(!ok);
-        eprintln!(
-            "TRACE end {round} ok={ok} {:?}",
-            field.map(|f| (f.text, f.caret, f.has_selection))
-        );
-    }
-    assert_eq!(bad, 0);
-}
