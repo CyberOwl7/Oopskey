@@ -4,6 +4,19 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::built_in::Before;
+
+/// Whether the app's windows are dark or light.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    /// As Windows is set.
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default = "yes")]
@@ -16,16 +29,28 @@ pub struct Settings {
     /// Correct certain mistakes while typing, without asking.
     #[serde(default)]
     pub auto_correct: bool,
+    /// Turn off the spellcheck of Windows, browsers and other programs.
+    #[serde(default)]
+    pub turn_off_built_in: bool,
     /// Do nothing in windows that Beckon says are games.
     #[serde(default = "yes")]
     pub pause_in_games: bool,
     /// Program file names that Oopskey leaves alone.
     #[serde(default = "default_excluded")]
     pub excluded_apps: Vec<String>,
+    #[serde(default)]
+    pub theme: Look,
+    /// Opens the mistake nearest the caret, as `Shortcut` reads it. Empty for none.
+    #[serde(default = "default_shortcut")]
+    pub shortcut: String,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn default_shortcut() -> String {
+    "Ctrl+Alt+O".to_owned()
 }
 
 fn default_excluded() -> Vec<String> {
@@ -57,8 +82,11 @@ impl Default for Settings {
             english: true,
             unsure_suggestions: false,
             auto_correct: false,
+            turn_off_built_in: false,
             pause_in_games: true,
             excluded_apps: default_excluded(),
+            theme: Look::default(),
+            shortcut: default_shortcut(),
         }
     }
 }
@@ -127,12 +155,42 @@ impl Store {
         add_line(&self.dictionary_path(), word)
     }
 
+    pub fn remove_word(&self, word: &str) -> io::Result<()> {
+        remove_line(&self.dictionary_path(), word)
+    }
+
+    fn before_path(&self) -> PathBuf {
+        self.folder.join("built-in-spellcheck.json")
+    }
+
+    /// How the spellcheck of other programs was before Oopskey turned it off.
+    pub fn before(&self) -> Before {
+        let text = fs::read_to_string(self.before_path()).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    pub fn save_before(&self, before: &Before) -> io::Result<()> {
+        if before.is_empty() {
+            return fs::remove_file(self.before_path());
+        }
+        let json = serde_json::to_string_pretty(before).map_err(io::Error::other)?;
+        write_whole(&self.before_path(), &json)
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     pub fn ignored(&self) -> Vec<String> {
         lines(&self.ignored_path())
     }
 
     pub fn ignore(&self, key: &str) -> io::Result<()> {
         add_line(&self.ignored_path(), key)
+    }
+
+    pub fn stop_ignoring(&self, key: &str) -> io::Result<()> {
+        remove_line(&self.ignored_path(), key)
     }
 }
 
@@ -156,8 +214,14 @@ fn add_line(path: &Path, line: &str) -> io::Result<()> {
     write_whole(path, &(all.join("\n") + "\n"))
 }
 
+fn remove_line(path: &Path, line: &str) -> io::Result<()> {
+    let text: String =
+        lines(path).iter().filter(|l| *l != line).map(|l| format!("{l}\n")).collect();
+    write_whole(path, &text)
+}
+
 /// Writes beside the target and renames, so a crash can't leave half a file.
-fn write_whole(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write_whole(path: &Path, text: &str) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }

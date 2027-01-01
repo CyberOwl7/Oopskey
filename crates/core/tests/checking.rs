@@ -246,3 +246,20 @@ fn knows_that_auto_is_not_only_a_car() {
         assert_eq!(checker.check(right), []);
     }
 }
+
+#[test]
+fn older_settings_get_the_new_ones_and_words_can_go() {
+    let folder = std::env::temp_dir().join(format!("oopskey-words-{}", std::process::id()));
+    let store = Store::new(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("settings.json"), r#"{"german":false}"#).unwrap();
+    assert_eq!(store.settings(), Settings { german: false, ..Settings::default() });
+    store.add_word("Flickwort").unwrap();
+    store.add_word("Beckon").unwrap();
+    store.remove_word("Flickwort").unwrap();
+    assert_eq!(store.words(), ["Beckon"]);
+    store.ignore("spelling\tteh").unwrap();
+    store.stop_ignoring("spelling\tteh").unwrap();
+    assert!(store.ignored().is_empty());
+    std::fs::remove_dir_all(folder).unwrap();
+}

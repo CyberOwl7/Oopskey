@@ -38,11 +38,17 @@ const GAME_CHECK: Duration = Duration::from_secs(2);
 const ARRIVAL: Duration = Duration::from_millis(1500);
 
 pub enum Command {
-    Fix { generation: u64, index: usize, replacement: String },
+    Fix {
+        generation: u64,
+        index: usize,
+        replacement: String,
+    },
     Ignore(Issue),
     Learn(String),
     Configure(Settings),
     Pause(bool),
+    /// The dictionary or the ignore list has changed.
+    Reload,
 }
 
 #[derive(Clone, PartialEq)]
@@ -59,6 +65,8 @@ pub struct View {
     pub generation: u64,
     /// Program that was last typed in, such as "notepad.exe".
     pub app: String,
+    /// The window of that program.
+    pub window: isize,
     pub bounds: RECT,
     pub caret: Option<usize>,
     pub knows_positions: bool,
@@ -176,6 +184,10 @@ impl Watcher {
                 self.settings = settings;
             }
             Command::Pause(paused) => self.paused = paused,
+            Command::Reload => {
+                self.checker.set_words(self.store.words());
+                self.checker.set_ignored(self.store.ignored());
+            }
         }
         self.field = None;
         self.last_look = Instant::now() - 2 * IDLE_TICK;
@@ -185,8 +197,11 @@ impl Watcher {
         let Some((window, process)) = system::foreground() else {
             return self.clear();
         };
-        // Oopskey's own menu takes the focus for a moment.
         if process == std::process::id() {
+            // Oopskey's own menu takes the focus for a moment, its settings for longer.
+            if !system::is_tool_window(window) && self.field.is_some() {
+                self.clear();
+            }
             return;
         }
         if window != self.window {
@@ -347,6 +362,7 @@ impl Watcher {
         self.show(View {
             generation: self.generation,
             app: self.app.clone(),
+            window: self.window,
             bounds: field.bounds,
             caret: field.caret,
             knows_positions: field.knows_positions(),
@@ -358,13 +374,16 @@ impl Watcher {
         self.field = None;
         self.found.clear();
         self.generation += 1;
-        let app = if self.app.eq_ignore_ascii_case("explorer.exe") {
-            // The way to the tray menu leads through the taskbar, which is not the app meant.
-            self.view.lock().unwrap().app.clone()
+        // The way to the tray menu leads through a taskbar, which is not the app meant.
+        let is_taskbar =
+            ["explorer.exe", "beckon.exe"].iter().any(|a| self.app.eq_ignore_ascii_case(a));
+        let (app, window) = if is_taskbar {
+            let shown = self.view.lock().unwrap();
+            (shown.app.clone(), shown.window)
         } else {
-            self.app.clone()
+            (self.app.clone(), self.window)
         };
-        self.show(View { app, ..View::default() });
+        self.show(View { app, window, ..View::default() });
     }
 
     fn show(&self, view: View) {
