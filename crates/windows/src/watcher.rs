@@ -39,6 +39,16 @@ const GAME_CHECK: Duration = Duration::from_secs(2);
 /// How long an app may take to show a correction.
 const ARRIVAL: Duration = Duration::from_millis(1500);
 
+fn trace(text: &str) {
+    use std::io::Write;
+    if let Some(path) = std::env::var_os("OOPSKEY_TRACE") {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let t = START.get_or_init(Instant::now).elapsed().as_millis();
+        let mut f = std::fs::OpenOptions::new().append(true).create(true).open(path).unwrap();
+        let _ = writeln!(f, "TR {t} {text}");
+    }
+}
+
 pub enum Command {
     Fix {
         generation: u64,
@@ -236,6 +246,7 @@ impl Watcher {
         let same_field =
             self.field.as_ref().is_some_and(|old| self.reader.is_same_field(old, &field));
         let same_text = same_field && self.field.as_ref().is_some_and(|old| old.text == field.text);
+        if !same_field { trace(&format!("NEW {:?} returns {}", field.text, self.returns_to(&field))); }
         if !same_field && !self.returns_to(&field) {
             self.auto.enter(&field.text);
             self.settled = None;
@@ -312,6 +323,7 @@ impl Watcher {
             self.expected = None;
         }
         self.auto.follow(&field.text);
+        trace(&format!("{:?} caret {:?} sel {} keys {:?} since {:?} settled {:?} without {} mod {} next {:?} uns {} prose {}", field.text, field.caret, field.has_selection, self.pressed, self.keys.as_ref().map(|k| k.since_last()), self.settled, self.types_without_keys, system::holds_modifier(), field.caret.and_then(|c| self.auto.next(&mut self.checker, c, false)), self.unsuited.len(), field.is_for_prose()));
         let is_wanted = self.settings.auto_correct && !self.unsuited.contains(&self.window);
         let Some(caret) = field.caret.filter(|_| is_wanted && !field.has_selection) else {
             return;
@@ -337,6 +349,7 @@ impl Watcher {
                     (correction.right.chars().count(), correction.wrong.chars().count());
                 *place = (*place + new).saturating_sub(old);
             }
+            trace("DONE");
             self.expected = Some((self.auto.made(correction), Instant::now()));
         }
     }
