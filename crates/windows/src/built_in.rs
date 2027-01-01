@@ -13,9 +13,15 @@ use oopskey_core::built_in::{self, Before, Left, Profile};
 use windows::Win32::System::Registry::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-/// "Autocorrect misspelled words" and "Highlight misspelled words" under Time & language > Typing.
-const TYPING_KEY: PCWSTR = w!("Software\\Microsoft\\TabletTip\\1.7");
-const TYPING: [&str; 2] = ["EnableAutocorrection", "EnableSpellchecking"];
+const TABLET: PCWSTR = w!("Software\\Microsoft\\TabletTip\\1.7");
+const INPUT: PCWSTR = w!("Software\\Microsoft\\Input\\Settings");
+/// What Windows has under Time & language > Typing: "Autocorrect misspelled words", "Highlight
+/// misspelled words" and "Show text suggestions when typing on the physical keyboard".
+const TYPING: [(PCWSTR, &str); 3] = [
+    (TABLET, "EnableAutocorrection"),
+    (TABLET, "EnableSpellchecking"),
+    (INPUT, "EnableHwkbTextPrediction"),
+];
 
 /// How often to see whether a program has closed. Some are opened again right away.
 const SOON: Duration = Duration::from_secs(1);
@@ -94,8 +100,8 @@ fn is_running(lock: &Path) -> bool {
 }
 
 fn apply_to_windows(off: bool, before: &mut Before, remember: impl Fn(&Before) -> bool) {
-    for name in TYPING {
-        let now = typing_value(name);
+    for (key, name) in TYPING {
+        let now = typing_value(key, name);
         if off && now != Some(0) {
             if !before.windows.contains_key(name) {
                 before.windows.insert(name.to_owned(), now);
@@ -104,36 +110,36 @@ fn apply_to_windows(off: bool, before: &mut Before, remember: impl Fn(&Before) -
                     continue;
                 }
             }
-            set_typing_value(name, Some(0));
+            set_typing_value(key, name, Some(0));
         } else if !off && let Some(old) = before.windows.remove(name) {
             // Someone may have turned it on again already. Then that stays.
             if now == Some(0) {
-                set_typing_value(name, old);
+                set_typing_value(key, name, old);
             }
             remember(before);
         }
     }
 }
 
-fn typing_value(name: &str) -> Option<u32> {
+fn typing_value(key: PCWSTR, name: &str) -> Option<u32> {
     let (mut value, mut size) = (0u32, size_of::<u32>() as u32);
     let (name, data) = (HSTRING::from(name), Some(&raw mut value as *mut _));
     let kind = RRF_RT_REG_DWORD;
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, TYPING_KEY, &name, kind, None, data, Some(&mut size)) }
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key, &name, kind, None, data, Some(&mut size)) }
         .is_ok()
         .then_some(value)
 }
 
-fn set_typing_value(name: &str, value: Option<u32>) {
+fn set_typing_value(key: PCWSTR, name: &str, value: Option<u32>) {
     let name = HSTRING::from(name);
     unsafe {
         if let Some(value) = value {
             let data = Some(&raw const value as *const _);
             let size = size_of::<u32>() as u32;
             let kind = REG_DWORD.0;
-            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, TYPING_KEY, &name, kind, data, size);
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, key, &name, kind, data, size);
         } else {
-            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, TYPING_KEY, &name);
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, key, &name);
         }
     }
 }

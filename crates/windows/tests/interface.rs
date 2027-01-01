@@ -199,34 +199,39 @@ fn words_are_added_and_removed() {
     assert_eq!(app.file("dictionary.txt"), "Oopskey\nFlickwört\n");
 }
 
-/// The two switches for typing in the settings of Windows. Puts them back in the end.
-struct Typing([Option<u32>; 2]);
+/// The switches for typing in the settings of Windows. Puts them back in the end.
+struct Typing([Option<u32>; 3]);
 
 impl Typing {
-    const KEY: PCWSTR = w!("Software\\Microsoft\\TabletTip\\1.7");
-    const NAMES: [PCWSTR; 2] = [w!("EnableAutocorrection"), w!("EnableSpellchecking")];
+    const TABLET: PCWSTR = w!("Software\\Microsoft\\TabletTip\\1.7");
+    const INPUT: PCWSTR = w!("Software\\Microsoft\\Input\\Settings");
+    const NAMES: [(PCWSTR, PCWSTR); 3] = [
+        (Self::TABLET, w!("EnableAutocorrection")),
+        (Self::TABLET, w!("EnableSpellchecking")),
+        (Self::INPUT, w!("EnableHwkbTextPrediction")),
+    ];
 
-    fn now() -> [Option<u32>; 2] {
-        Self::NAMES.map(|name| {
+    fn now() -> [Option<u32>; 3] {
+        Self::NAMES.map(|(key, name)| {
             let (mut value, mut size) = (0u32, 4);
             let data = Some(&raw mut value as *mut _);
-            let (key, kind) = (Self::KEY, RRF_RT_REG_DWORD);
+            let kind = RRF_RT_REG_DWORD;
             unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, kind, None, data, Some(&mut size)) }
                 .is_ok()
                 .then_some(value)
         })
     }
 
-    fn set(values: [Option<u32>; 2]) {
-        for (name, value) in Self::NAMES.into_iter().zip(values) {
+    fn set(values: [Option<u32>; 3]) {
+        for ((key, name), value) in Self::NAMES.into_iter().zip(values) {
             unsafe {
                 let _ = match value {
                     Some(value) => {
                         let data = Some(&raw const value as *const _);
                         let kind = REG_DWORD.0;
-                        RegSetKeyValueW(HKEY_CURRENT_USER, Self::KEY, name, kind, data, 4)
+                        RegSetKeyValueW(HKEY_CURRENT_USER, key, name, kind, data, 4)
                     }
-                    None => RegDeleteKeyValueW(HKEY_CURRENT_USER, Self::KEY, name),
+                    None => RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name),
                 };
             }
         }
@@ -282,7 +287,7 @@ impl Drop for Edge {
 #[test]
 fn the_built_in_spellcheck_goes_off_and_comes_back() {
     let _typing = Typing(Typing::now());
-    Typing::set([Some(1), None]);
+    Typing::set([Some(1), None, Some(1)]);
     let app = App::start("built-in", r#"{"theme":"dark"}"#, "Oopskey\n");
     let data = app.data.join("Local/Microsoft/Edge/User Data");
     std::fs::create_dir_all(&data).unwrap();
@@ -299,7 +304,7 @@ fn the_built_in_spellcheck_goes_off_and_comes_back() {
     keys(settings, &[VK_TAB; 12]);
     keys(settings, &[VK_SPACE]);
     app.saves("\"turn_off_built_in\": true");
-    wait_for("Windows to change", || (Typing::now() == [Some(0); 2]).then_some(()));
+    wait_for("Windows to change", || (Typing::now() == [Some(0); 3]).then_some(()));
     std::thread::sleep(Duration::from_secs(2));
     screenshot("9-settings-built-in.png");
     assert!(!is_off(), "changed while Edge runs");
@@ -312,6 +317,8 @@ fn the_built_in_spellcheck_goes_off_and_comes_back() {
     keys(settings, &[VK_SPACE]);
     app.saves("\"turn_off_built_in\": false");
     wait_for("Edge's spellcheck to come back", || (!is_off()).then_some(()));
-    wait_for("Windows to change back", || (Typing::now() == [Some(1), None]).then_some(()));
+    wait_for("Windows to change back", || {
+        (Typing::now() == [Some(1), None, Some(1)]).then_some(())
+    });
     wait_for("the note to go", || app.file("built-in-spellcheck.json").is_empty().then_some(()));
 }
