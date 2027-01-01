@@ -234,12 +234,19 @@ impl Field {
         let behind = self.text.chars().skip(caret - correction.behind).take(correction.behind);
         // Web pages turn a space into this one where they need it.
         let behind: String = behind.map(|c| if c == '\u{a0}' { ' ' } else { c }).collect();
-        let shift = |up| key(VK_SHIFT, 0, up);
-        let mut keys = vec![shift(KEYBD_EVENT_FLAGS(0))];
-        keys.extend((correction.start..caret).flat_map(|_| press(VK_LEFT)));
-        keys.push(shift(KEYEVENTF_KEYUP));
-        keys.extend(typed(&format!("{}{behind}", correction.right)));
+        let mut keys = Vec::new();
         system::end_undo_step();
+        if self.is_rich_text() {
+            // These ignore a Shift key that is not really held, but can be told what to select.
+            if !system::select_before_caret(caret - correction.start) {
+                return self.replace(correction);
+            }
+        } else {
+            keys.push(key(VK_SHIFT, 0, KEYBD_EVENT_FLAGS(0)));
+            keys.extend((correction.start..caret).flat_map(|_| press(VK_LEFT)));
+            keys.push(key(VK_SHIFT, 0, KEYEVENTF_KEYUP));
+        }
+        keys.extend(typed(&format!("{}{behind}", correction.right)));
         let sent = unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
         sent == keys.len() as u32
     }
