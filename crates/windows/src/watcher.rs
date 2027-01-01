@@ -277,7 +277,9 @@ impl Watcher {
         let is_quiet = || {
             system::has_space_arrived() && keys.pressed() == pressed && !system::holds_modifier()
         };
-        if !field.correct(&correction, is_quiet) {
+        let sent = field.correct(&correction, is_quiet);
+        trace(format_args!("at once {correction:?} {sent}"));
+        if !sent {
             return false;
         }
         let (new, old) = (correction.right.chars().count(), correction.wrong.chars().count());
@@ -445,6 +447,16 @@ impl Watcher {
 
     /// Corrects a certain mistake that was just typed, if the person wants that and pauses.
     fn auto_correct(&mut self, field: &Field) {
+        trace(format_args!(
+            "look {:?} caret {:?} sel {} letters {:?} settled {:?} expected {:?} unsuited {}",
+            field.text,
+            field.caret,
+            field.has_selection,
+            self.pressed.map(|p| (p.letters, p.backspaces, p.others)),
+            self.settled.map(|(p, at)| (p.letters, p.backspaces, p.others, at)),
+            self.expected.as_ref().map(|e| &e.0.after),
+            self.is_unsuited
+        ));
         if let Some((made, since)) = &self.expected {
             let text = with_plain_spaces(&field.text);
             if text.contains(&with_plain_spaces(&made.after)) {
@@ -482,19 +494,24 @@ impl Watcher {
             return;
         };
         if !self.shows_all_that_was_typed(caret) || !field.is_for_prose() {
+            trace(format_args!("behind"));
             return;
         }
         let rests = self.text_changed.elapsed() >= REST;
         let Some(correction) = self.auto.next(&mut self.checker, caret, rests) else {
             return self.prepare(field, caret);
         };
+        trace(format_args!("wants {correction:?}"));
         if system::holds_modifier() {
             return;
         }
         // What is typed from here on comes after the correction, so there is no need for a pause.
         let hold = Hold::start();
         let pause = if hold.is_some() { Duration::ZERO } else { BREATH };
-        let Some((field, correction)) = self.catch_up(field, correction) else { return };
+        let Some((field, correction)) = self.catch_up(field, correction) else {
+            trace(format_args!("not caught up"));
+            return;
+        };
         let is_quiet = || self.no_key_since_look(pause) && !system::holds_modifier();
         if field.correct(&correction, is_quiet) {
             if let Some((_, place)) = &mut self.settled {
@@ -622,6 +639,19 @@ impl Watcher {
             drop(shown);
             (self.notify)();
         }
+    }
+}
+
+/// TEMPORARY
+fn trace(what: std::fmt::Arguments) {
+    use std::io::Write;
+    use std::sync::LazyLock;
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    let Some(folder) = std::env::var_os("OOPSKEY_SHOTS") else { return };
+    let path = std::path::Path::new(&folder).join("trace.txt");
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
+    if let Ok(mut file) = file {
+        let _ = writeln!(file, "{} {} {what}", std::process::id(), START.elapsed().as_millis());
     }
 }
 
