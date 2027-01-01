@@ -279,6 +279,35 @@ fn offers_what_is_two_slips_away() {
     }
 }
 
+/// Descriptions and messages often leave out "it".
+#[test]
+fn a_sentence_needs_no_subject() {
+    let settings = Settings { unsure_suggestions: true, ..Default::default() };
+    let mut checker = Checker::new(&settings, Layout::Qwertz);
+    for right in [
+        "An Android app to watch anime. Just makes life easier.",
+        "Just works.",
+        "Simply checks your spelling.",
+        "Only takes a minute.",
+        "Doesn't need an account.",
+        "Basically does the same thing.",
+        "A small tool. Runs in the background and keeps your files in sync.",
+        "Was a great day.",
+        "Was not able to reproduce this.",
+    ] {
+        assert_eq!(checker.check(right), [], "{right}");
+    }
+    for (wrong, word) in [
+        ("They just makes life easier.", "makes"),
+        ("I just wants to help.", "wants"),
+        ("Please makes sure it works.", "makes"),
+        ("Can you just makes it work?", "makes"),
+    ] {
+        let found = checker.check(wrong);
+        assert!(found.iter().any(|issue| issue.text == word), "{wrong} {found:?}");
+    }
+}
+
 #[test]
 fn leaves_the_choice_of_an_article_to_the_writer() {
     let settings = Settings { unsure_suggestions: true, ..Default::default() };

@@ -280,8 +280,10 @@ impl Checker {
             // Small letters can be a choice, but hardly this one.
             let is_capital = issue.text.to_lowercase() == fix.replacement.to_lowercase();
             let is_i = issue.text == "i" && fix.replacement == "I" && found.is_certain;
+            let start = byte_index(line, issue.start);
             is_i || is_slip
                 && !is_capital
+                && !may_go_on(line, start, &issue.text, &fix.replacement)
                 && (is_sure
                     || is_everyday
                     || is_certain(issue)
@@ -341,6 +343,7 @@ impl Checker {
             let is_capital = issue.text.to_lowercase() == fix.replacement.to_lowercase();
             (issue.kind == Kind::Grammar && found.is_certain || is_german && is_capital && found.is_sure)
                 && !found.is_line_start
+                && !may_go_on(line, byte_index(line, issue.start), &issue.text, &fix.replacement)
                 // Two spaces may be a habit.
                 && !issue.text.split_whitespace().eq(fix.replacement.split_whitespace())
                 && keeps_marks(&issue.text, &fix.replacement)
@@ -486,6 +489,14 @@ impl Checker {
             }
             // Both are possible nearly everywhere. Only the writer knows whether it was "a" or "the".
             if is_english && !fix.is_certain && is_other_article(wrong, &replacements[0]) {
+                continue;
+            }
+            // Of a short line, the words alone don't tell the language.
+            let reads_english = || {
+                let language = self.engines.language_of(&languages, &line[..range.end]);
+                is_english || language == Some(Language::English)
+            };
+            if lacks_subject(line, &range, &replacements[0]) && reads_english() {
                 continue;
             }
             let is_line_start = line[..range.start].trim().is_empty();
@@ -653,16 +664,127 @@ fn issue(
 /// selects it", the network takes "selects" for a part of "to wait".
 fn goes_on_with_verb(line: &str, range: &Range<usize>, right: &str) -> bool {
     const SUBJECTS: &[&str] = &["it", "he", "she", "this", "that", "which", "who"];
-    let wrong = &line[range.clone()];
-    let is_form = wrong.strip_suffix("es") == Some(right) || wrong.strip_suffix('s') == Some(right);
-    let start = line[..range.start].rfind(['.', '!', '?']).map_or(0, |at| at + 1);
-    let before = bare_words(&line[start..range.start]);
+    let before = sentence_before(line, range.start);
     let is_next = before.last().is_some_and(|word| ["then", "and", "but"].contains(&word.as_str()));
-    is_form
+    // "Runs in the background and keeps your files in sync."
+    let has_opening_verb = || {
+        let opening = before.iter().position(|word| !is_adverb(word)).unwrap_or(before.len());
+        before.get(opening).is_some_and(|word| word.len() > 3 && word.ends_with('s'))
+            && before.get(opening + 1).is_some_and(|word| AFTER_VERB.contains(&word.as_str()))
+    };
+    is_plain_form(&line[range.clone()], right)
         && is_next
-        && before.windows(2).any(|pair| {
-            SUBJECTS.contains(&pair[0].as_str()) && pair[1].len() > 2 && pair[1].ends_with('s')
-        })
+        && (has_opening_verb()
+            || before.windows(2).any(|pair| {
+                SUBJECTS.contains(&pair[0].as_str()) && pair[1].len() > 2 && pair[1].ends_with('s')
+            }))
+}
+
+/// Whether the verb at `start` may go on after one that opens the sentence, as in "Helps people learn
+/// and makes it fun". "Dogs bark and runs" looks the same, so only the person can tell.
+fn may_go_on(line: &str, start: usize, wrong: &str, right: &str) -> bool {
+    let before = sentence_before(line, start);
+    let opening = before.iter().find(|word| !is_adverb(word));
+    is_plain_form(wrong, right)
+        && opening.is_some_and(|word| word.len() > 3 && word.ends_with('s'))
+        && before.iter().any(|word| ["and", "but", "then"].contains(&word.as_str()))
+}
+
+/// Words that follow a verb more often than a plural.
+const AFTER_VERB: &[&str] = &[
+    "a",
+    "all",
+    "an",
+    "any",
+    "as",
+    "at",
+    "every",
+    "everything",
+    "for",
+    "from",
+    "great",
+    "her",
+    "his",
+    "in",
+    "into",
+    "it",
+    "its",
+    "like",
+    "me",
+    "my",
+    "no",
+    "on",
+    "our",
+    "some",
+    "the",
+    "their",
+    "them",
+    "this",
+    "to",
+    "up",
+    "us",
+    "well",
+    "with",
+    "you",
+    "your",
+];
+
+/// Whether the sentence leaves out its subject, as many descriptions and messages do: "Just makes
+/// life easier." The network takes that for a command and wants "make", or puts "It" or "I" before it.
+fn lacks_subject(line: &str, range: &Range<usize>, right: &str) -> bool {
+    let wrong = &line[range.clone()];
+    const SUBJECTS: &[&str] = &["i", "it", "he", "she", "we", "you", "they", "this", "that"];
+    let adds_subject = matches!(bare_words(right).as_slice(), [subject, rest @ ..]
+        if SUBJECTS.contains(&subject.as_str()) && rest == bare_words(wrong).as_slice());
+    (is_plain_form(wrong, right) || adds_subject)
+        && sentence_before(line, range.start).iter().all(|word| is_adverb(word))
+}
+
+/// The words of the sentence that are before `at`, in small letters.
+fn sentence_before(line: &str, at: usize) -> Vec<String> {
+    let start = line[..at].rfind(['.', '!', '?']).map_or(0, |mark| mark + 1);
+    bare_words(&line[start..at])
+}
+
+/// Whether `right` is what follows "they", and `wrong` the same after "it".
+fn is_plain_form(wrong: &str, right: &str) -> bool {
+    let (wrong, right) = (wrong.to_lowercase().replace('’', "'"), right.to_lowercase());
+    let right = right.replace('’', "'");
+    wrong.strip_suffix("es") == Some(&right)
+        || wrong.strip_suffix('s') == Some(&right)
+        || wrong.strip_suffix("ies").is_some_and(|stem| right.strip_suffix('y') == Some(stem))
+        || [("has", "have"), ("hasn't", "haven't"), ("doesn't", "don't")]
+            .contains(&(wrong.as_str(), right.as_str()))
+}
+
+/// Words that can come before the verb of a sentence without a subject. After "please", it is a
+/// command.
+fn is_adverb(word: &str) -> bool {
+    const ADVERBS: &[&str] = &[
+        "also",
+        "already",
+        "always",
+        "and",
+        "but",
+        "even",
+        "ever",
+        "just",
+        "maybe",
+        "never",
+        "not",
+        "now",
+        "often",
+        "perhaps",
+        "quite",
+        "so",
+        "sometimes",
+        "soon",
+        "still",
+        "then",
+        "thus",
+        "yet",
+    ];
+    ADVERBS.contains(&word) || word.len() > 3 && word.ends_with("ly")
 }
 
 /// Words with a period that does not end a sentence, in small letters.

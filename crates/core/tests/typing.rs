@@ -154,6 +154,10 @@ fn finished_sentences_that_are_right_stay() {
         "Is it?! Yes, it is; really: \"yes.\" (Or no.) ",
         "Two spaces.  Like this. ",
         "They met the pharaoh. ",
+        "An app to watch anime. Just makes life easier. ",
+        "Simply checks your spelling. ",
+        "Was not able to reproduce this. ",
+        "Helps people learn and makes it fun. ",
         "ich komme heute abend ins kino. ",
         "Ich fahre z. B. mit dem Auto. ",
         "that's fine. see you later! ",
@@ -173,4 +177,19 @@ fn grammar_that_was_taken_back_stays_only_there() {
     field.put("");
     field.correct();
     assert_eq!(field.type_in("The cat are here. "), "The dog are running. The cat is here. ");
+}
+
+#[test]
+fn counted_keys_tell_typed_text_from_pasted_text() {
+    let late = "We saw that they recieved teh package. ";
+    let mut field = Field::new("");
+    field.put(late);
+    field.auto.typed_before(late.chars().count(), late.chars().count());
+    field.correct();
+    assert_eq!(field.text, "We saw that they received the package. ");
+    // A field that was only seen after the first words were typed.
+    let mut field = Field::new("I recieved it and saw teh ");
+    field.auto.typed_before(26, 4);
+    field.correct();
+    assert_eq!(field.text, "I recieved it and saw the ");
 }
