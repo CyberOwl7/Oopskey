@@ -59,6 +59,13 @@ fn corrects_what_was_just_typed() {
         ("It wil lbe fine. ", "It will be fine. "),
         ("I want tob e there. ", "I want to be there. "),
         ("Ich bi nhier. ", "Ich bin hier. "),
+        ("Can yo udo that for me? ", "Can you do that for me? "),
+        // These are right in English, and would make German words with the space moved.
+        ("I need a break from all this. ", "I need a break from all this. "),
+        ("It was a nice day. ", "It was a nice day. "),
+        // A German word, but not in this sentence.
+        ("but I did play it a buch. ", "but I did play it a bunch. "),
+        ("I saw a buch of people there. ", "I saw a bunch of people there. "),
         // The first letter of the next word came too early.
         ("I still can notice ith happening. ", "I still can notice it happening. "),
         ("You can come ith him now. ", "You can come with him now. "),
@@ -241,4 +248,64 @@ fn notices_when_a_correction_has_arrived() {
         assert!(!made.is_in(before) && made.is_wrong_in(before), "{before:?}");
         assert!(made.is_in(after) && !made.is_wrong_in(after), "{after:?}");
     }
+}
+
+/// Short sentences out of everyday words. Each space and each word is read in both languages.
+#[test]
+fn everyday_sentences_stay() {
+    let starts = [
+        "I need a",
+        "We had a",
+        "They want a",
+        "You got a",
+        "I see a",
+        "We made a",
+        "They took a",
+        "You found a",
+        "I saw a",
+        "We wrote a",
+        "They lost a",
+        "I gave him a",
+        "It was a",
+        "This is a",
+    ];
+    let ends = [
+        "nice day",
+        "new one",
+        "hand with this",
+        "good idea",
+        "big house",
+        "bit of time",
+        "lot of fun",
+        "test run",
+        "long night",
+        "small game",
+        "real friend",
+        "better plan",
+        "man in red",
+        "hot meal",
+        "bad dream",
+        "gift for her",
+        "note on it",
+        "red hat",
+        "war story",
+    ];
+    let german_starts = ["Ich habe ein", "Wir sehen das", "Da war ein", "Das ist so ein"];
+    let german_ends = ["Haus am See", "Bild an der Wand", "altes Auto", "Problem mit dem Licht"];
+    let join = |starts: &[&str], ends: &[&str]| -> Vec<String> {
+        let all = starts.iter().flat_map(|start| ends.iter().map(move |end| (start, end)));
+        all.map(|(start, end)| format!("{start} {end}. ")).collect()
+    };
+    let mut field = Field::new("");
+    let mut changed = Vec::new();
+    for sentence in [join(&starts, &ends), join(&german_starts, &german_ends)].concat() {
+        field.text.clear();
+        field.auto = AutoCorrect::default();
+        field.auto.enter("");
+        let now = field.type_in(&sentence).to_owned();
+        if now != sentence {
+            changed.push((sentence, now));
+        }
+    }
+    assert!(changed.is_empty(), "{} changed: {changed:#?}", changed.len());
 }

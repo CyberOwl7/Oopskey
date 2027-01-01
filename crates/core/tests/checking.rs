@@ -335,3 +335,21 @@ fn leaves_messages_about_what_goes_on_alone() {
     }
     assert!(!flagged("I am interesting in this.").is_empty());
 }
+
+/// Words of the other language are often there on purpose.
+#[test]
+fn leaves_borrowed_words_alone() {
+    for text in [
+        "I think the word \"buch\" means book.",
+        "The German word for book is Buch.",
+        "He felt some schadenfreude about it.",
+        "We took the autobahn to get there.",
+        "I said danke to him and left.",
+        "She is a wunderbar person.",
+        "Ich finde das echt nice von dir.",
+        "Er hat das file gestern gelöscht.",
+        "Ich muss das noch mal checken und dann pushen.",
+    ] {
+        assert_eq!(flagged(text), Vec::<String>::new(), "{text}");
+    }
+}

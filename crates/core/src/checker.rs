@@ -28,6 +28,7 @@ const CASUAL: &[&str] = &[
     "wip", "wtf", "yw", "hdl", "kp", "mfg", "vllt", "vlt", "iwie", "iwas", "iwann", "digga", "ka",
 ];
 
+const STRAY: &str = "Only right in another language";
 const MISPLACED_SPACE: &str = "The space is in the wrong place";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -313,6 +314,12 @@ impl Checker {
             let Some(fix) = issue.fixes.first() else { return false };
             if issue.message == MISPLACED_SPACE {
                 return true;
+            }
+            // What comes behind it says which word is meant.
+            if issue.message == STRAY {
+                let behind = line[byte_index(line, issue.end)..].chars().next();
+                let is_clear = issue.end <= last_word || behind.is_some_and(|c| !c.is_whitespace());
+                return is_clear;
             }
             // In "thisi s", the last letter belongs to what comes next.
             let is_followed = line[byte_index(line, issue.end)..].chars().eq([' '])
@@ -625,7 +632,8 @@ impl Checker {
                 "" => message_for_mistake(&original[range.clone()], &right),
                 _ => reason.to_owned(),
             };
-            let issue = issue(original, &range, Kind::Grammar, message, vec![right]);
+            let kind = if message == STRAY { Kind::Spelling } else { Kind::Grammar };
+            let issue = issue(original, &range, kind, message, vec![right]);
             let finding = Finding { issue, is_certain: true, is_sure: false, is_line_start: false };
             found.push((range, finding));
         }
@@ -656,6 +664,12 @@ impl Checker {
             })
             .map(|(range, right)| Mistake { range, right, reason: MISPLACED_SPACE })
             .collect();
+        // In German, people use English words on purpose.
+        if language == Language::English {
+            let strays = self.engines.strays(language, languages, line).into_iter();
+            let strays = strays.filter(|(range, _)| !is_code_like(line, range));
+            known.extend(strays.map(|(range, right)| Mistake { range, right, reason: STRAY }));
+        }
         let others = self.engines.mistakes(language, line);
         let others: Vec<Mistake> = others
             .into_iter()

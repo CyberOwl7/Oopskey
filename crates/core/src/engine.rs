@@ -4,11 +4,15 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use flickwort_engine::{
-    Context, Engine, Fix, Grammar, Keyboard, Mistake, Net, Reader, Verdict, Words, check,
+    Context, Engine, Fix, FixKind, Grammar, Keyboard, Mistake, Net, Reader, Verdict, Words, check,
     language_of, mend, mistakes, proofread,
 };
 
-use crate::near::{common_words, near_pairs, near_words};
+use crate::near::{common_words, is_one_slip, near_pairs, near_words};
+
+/// German words that people put into English sentences on purpose.
+const BORROWED: &[&str] =
+    &["bitte", "danke", "doch", "genau", "kaputt", "nein", "schnell", "tschüss"];
 
 /// The keyboard that the text was typed on. Slips to a key next to the right one are likelier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,11 +165,10 @@ impl Engines {
             if small.starts_with(char::is_uppercase) && !is_start {
                 continue;
             }
-            let meant = languages.iter().enumerate().find_map(|(index, language)| {
-                // Of another language than the line, the words must not be right in any.
-                let readers = if index == 0 { &languages[..1] } else { languages };
-                self.with_space_moved(*language, readers, small, right)
-            });
+            // The first words of a line don't always tell its language, so the words may be right in any.
+            let meant = languages
+                .iter()
+                .find_map(|language| self.with_space_moved(*language, languages, small, right));
             found.extend(meant.map(|meant| (pair[0].start..pair[1].end, meant)));
         }
         found
@@ -179,12 +182,12 @@ impl Engines {
         right: &str,
     ) -> Option<String> {
         // What fits both ways may be meant.
-        let is_right = |word: &str| {
+        let is_right = |reader: Language, word: &str| {
             let small = word.to_lowercase();
             let is_letter = word.chars().count() == 1;
             self.learned.contains(&small)
                 || is_letter && matches!(small.as_str(), "a" | "i")
-                || !is_letter && readers.iter().any(|reader| self.often(*reader, &small) > 0.0)
+                || !is_letter && self.often(reader, &small) > 0.0
         };
         let joined = format!("{left}{right}");
         let small = joined.to_lowercase();
@@ -194,7 +197,7 @@ impl Engines {
         if is_ordinary(left) || is_ordinary(right) {
             return None;
         }
-        if is_right(left) && is_right(right)
+        if readers.iter().any(|reader| is_right(*reader, left) && is_right(*reader, right))
             || readers.iter().any(|reader| self.often(*reader, &small) >= WITH_COMMON)
         {
             return None;
@@ -217,6 +220,71 @@ impl Engines {
             .filter(|(least, most, ..)| *least >= WITH_COMMON && *most >= EVERYDAY)
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(.., one, other)| format!("{one} {other}"))
+    }
+
+    /// Words that are only right in another language than the one around them, but one slip away from a
+    /// word of this one, like "buch" in "we had a buch of them".
+    pub fn strays(
+        &self,
+        language: Language,
+        others: &[Language],
+        line: &str,
+    ) -> Vec<(Range<usize>, String)> {
+        let words: Vec<(Range<usize>, &str)> = words_of(line)
+            .map(|(start, word)| {
+                let bare = word.trim_start_matches(|c: char| ",;:(".contains(c));
+                let start = start + word.len() - bare.len();
+                let bare = bare.trim_end_matches(|c: char| ",;:.!?)…".contains(c));
+                (start..start + bare.len(), bare)
+            })
+            .collect();
+        let is_known =
+            |word: &str| self.knows(language, word) || !word.contains(char::is_alphabetic);
+        let is_stray = |at: usize| {
+            let word = words[at].1;
+            word.chars().count() > 3
+                && word.chars().all(char::is_lowercase)
+                && !self.learned.contains(word)
+                && !BORROWED.contains(&word)
+                && !self.knows(language, word)
+                && others.iter().any(|other| *other != language && self.knows(*other, word))
+                // Two words of another language next to each other are there on purpose.
+                && words[at.saturating_sub(2)..(at + 3).min(words.len())]
+                    .iter()
+                    .all(|(_, near)| *near == word || is_known(near))
+        };
+        let strays: Vec<&Range<usize>> =
+            (0..words.len()).filter(|at| is_stray(*at)).map(|at| &words[at].0).collect();
+        if strays.is_empty() || words.iter().filter(|(_, word)| is_known(word)).count() < 4 {
+            return Vec::new();
+        }
+        let fixes = self.proofread(&[language], line);
+        // If the words beside it have to change as well, before or after, it is no slip.
+        let touches = |range: &Range<usize>, at: &Range<usize>| {
+            range != at && range.end + 1 >= at.start && range.start <= at.end + 1
+        };
+        let is_alone = |fix: &Fix| {
+            let at = fix.range.clone();
+            let right = format!("{}{}{}", &line[..at.start], fix.text, &line[at.end..]);
+            let now = at.start..at.start + fix.text.len();
+            fixes.iter().all(|other| !touches(&other.range, &at))
+                && self
+                    .proofread(&[language], &right)
+                    .iter()
+                    .all(|other| !touches(&other.range, &now))
+        };
+        fixes
+            .iter()
+            .filter(|fix| {
+                fix.kind == FixKind::Spelling
+                    && fix.others.is_empty()
+                    && strays.contains(&&fix.range)
+                    && is_one_slip(&line[fix.range.clone()], &fix.text)
+                    && self.often(language, &fix.text.to_lowercase()) >= WITH_COMMON
+                    && is_alone(fix)
+            })
+            .map(|fix| (fix.range.clone(), fix.text.clone()))
+            .collect()
     }
 
     /// Whether `word` is an ordinary one with the first letter of the next word behind it, like "thisi".

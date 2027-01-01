@@ -118,6 +118,12 @@ pub fn is_alike(wrong: &str, right: &str) -> bool {
     slips(&letters(wrong), &letters(right)) <= 0.8
 }
 
+/// Whether `wrong` is `right` with no more than one letter missing, too much, or wrong.
+pub fn is_one_slip(wrong: &str, right: &str) -> bool {
+    let letters = |word: &str| word.to_lowercase().chars().collect::<Vec<_>>();
+    slips(&letters(wrong), &letters(right)) <= 1.0
+}
+
 /// How far `wrong` is from `right`. Each wrong letter counts as one, and less if it sounds alike.
 fn slips(wrong: &[char], right: &[char]) -> f32 {
     const ALIKE: [&str; 7] = ["aeiouyäöü", "ckq", "sz", "sc", "fv", "dt", "bp"];
