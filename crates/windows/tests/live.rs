@@ -509,3 +509,43 @@ fn corrects_nothing_unless_asked_to() {
     std::thread::sleep(Duration::from_millis(3000));
     assert_eq!(plain(&reader.focused().unwrap().text), "I recieved it and");
 }
+
+#[test]
+fn diag() {
+    let page = std::env::temp_dir().join("oopskey-diag");
+    std::fs::create_dir_all(&page).unwrap();
+    let html = format!(
+        "<!doctype html><meta charset=utf-8><style>body{{font:22px Segoe UI}} #t{{width:640px;height:200px;white-space:pre-wrap;border:1px solid}}</style><div id=p></div><script>{}</script><script>onload=()=>{{const v=startEditor(p);v.focus();document.title='ready'}}</script>",
+        include_str!("assets/prosemirror.js")
+    );
+    std::fs::write(page.join("page.html"), html).unwrap();
+    std::fs::write(page.join("package.json"), r#"{"main":"main.js"}"#).unwrap();
+    std::fs::write(page.join("main.js"), "const {app,BrowserWindow}=require('electron');app.whenReady().then(()=>{const w=new BrowserWindow({width:800,height:500,alwaysOnTop:true});w.loadFile('page.html');w.focus()})").unwrap();
+    let trace = page.join("trace.txt");
+    // SAFETY: tests run on one thread.
+    unsafe { std::env::set_var("OOPSKEY_TRACE", &trace) };
+    let _app = run_app("diag", r#"{"auto_correct":true,"unsure_suggestions":true}"#);
+    let electron = std::env::var("ELECTRON").unwrap();
+    let edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe".to_owned();
+    for (name, program, args) in [
+        ("electron", electron, vec![page.display().to_string()]),
+        ("edge", edge, vec![format!("--app=file:///{}", page.join("page.html").display().to_string().replace('\\', "/")), format!("--user-data-dir={}", page.join("prof").display()), "--no-first-run".into()]),
+    ] {
+        let _ = std::fs::remove_file(&trace);
+        let mut child = Command::new(program).args(args).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(9000));
+        unsafe { let w = GetForegroundWindow(); let mut r = RECT::default(); let _ = GetWindowRect(w, &mut r); SetCursorPos(r.left + 200, r.top + 120).unwrap(); mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0); mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0); }
+        std::thread::sleep(Duration::from_millis(3000));
+        for part in ["The core seems to functoin and ", "I recieved it. ", "It doesnt apear to fix mistkaes automaticaly."] {
+            for c in part.chars() { type_in(&c.to_string()); std::thread::sleep(Duration::from_millis(50)); }
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        std::thread::sleep(Duration::from_millis(2000));
+        let reader = Reader::new().unwrap();
+        println!("=== {name}: {:?}", reader.focused().map(|f| f.text));
+        println!("{}", std::fs::read_to_string(&trace).unwrap_or_default());
+        let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &child.id().to_string()]).output();
+        let _ = child.wait();
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+}

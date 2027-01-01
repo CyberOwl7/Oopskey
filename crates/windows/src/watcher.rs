@@ -26,6 +26,16 @@ const GAME_CHECK: Duration = Duration::from_secs(2);
 /// How long an app may take to show a correction.
 const ARRIVAL: Duration = Duration::from_millis(1500);
 
+fn trace(text: &str) {
+    use std::io::Write;
+    if let Some(path) = std::env::var_os("OOPSKEY_TRACE") {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let t = START.get_or_init(Instant::now).elapsed().as_millis();
+        let mut f = std::fs::OpenOptions::new().append(true).create(true).open(path).unwrap();
+        let _ = writeln!(f, "{t} {text}");
+    }
+}
+
 pub enum Command {
     Fix { generation: u64, index: usize, replacement: String },
     Ignore(Issue),
@@ -182,6 +192,7 @@ impl Watcher {
             self.field.as_ref().is_some_and(|old| self.reader.is_same_field(old, &field));
         let same_text = same_field && self.field.as_ref().is_some_and(|old| old.text == field.text);
         if !same_field {
+            trace(&format!("ENTER {:?}", self.app));
             self.auto.enter(&field.text);
             self.expected = None;
         }
@@ -222,6 +233,9 @@ impl Watcher {
 
     /// Corrects a certain mistake that was just typed, if the person wants that and pauses.
     fn auto_correct(&mut self, field: &Field) {
+        self.auto.follow(&field.text);
+        let next = field.caret.and_then(|c| self.auto.next(&mut self.checker, c));
+        trace(&format!("{:?} caret {:?} sel {} idle {:?} mod {} prose {} unsuited {} exp {} next {next:?}", field.text, field.caret, field.has_selection, system::since_last_input(), system::holds_modifier(), field.is_for_prose(), self.unsuited.contains(&self.window), self.expected.is_some()));
         if let Some((made, since)) = &self.expected {
             if !field.text.contains(&made.after) {
                 // The app may need a moment.
@@ -254,7 +268,10 @@ impl Watcher {
                 && !now.has_selection
                 && self.reader.is_same_field(&now, field)
         };
-        if self.reader.focused().is_some_and(is_same) && is_pause() && field.correct(&correction) {
+        let a = self.reader.focused().is_some_and(is_same); let b = is_pause();
+        let c = a && b && field.correct(&correction);
+        trace(&format!("TRY same {a} pause {b} correct {c}"));
+        if c {
             self.expected = Some((self.auto.made(correction), Instant::now()));
         }
     }
