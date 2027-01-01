@@ -310,7 +310,7 @@ impl Watcher {
 
     fn no_key_since_look(&self, pause: Duration) -> bool {
         match &self.keys {
-            Some(keys) => keys.since_last() >= pause && Some(keys.pressed()) == self.pressed,
+            Some(keys) => Some(keys.pressed()) == self.pressed && keys.since_last() >= pause,
             // Without a count, only a pause says that.
             None => system::since_last_input() >= LONG_BREATH,
         }

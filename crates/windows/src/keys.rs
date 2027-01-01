@@ -5,7 +5,7 @@
 //! it were.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -24,7 +24,11 @@ struct Counts {
     others: AtomicUsize,
     /// When the last one was pressed, as `GetTickCount` has it.
     last: AtomicU32,
+    window: AtomicIsize,
 }
+
+/// Asks the window to count all keys that are waiting for it.
+const WM_CATCH_UP: u32 = WM_APP;
 
 #[derive(Clone)]
 pub struct Keys(Arc<Counts>);
@@ -44,23 +48,23 @@ impl Keys {
         let (sender, receiver) = std::sync::mpsc::channel();
         let counts = keys.clone();
         std::thread::spawn(move || unsafe {
-            let window = listen();
-            let _ = sender.send(window.is_ok());
-            if window.is_err() {
-                return;
-            }
+            let Ok(window) = listen() else { return };
+            SetWindowLongPtrW(window, GWLP_USERDATA, Arc::into_raw(counts.0) as isize);
+            let _ = sender.send(window.0 as isize);
             let mut message = MSG::default();
             while GetMessageW(&mut message, None, 0, 0).as_bool() {
-                if message.message == WM_INPUT {
-                    counts.count(HRAWINPUT(message.lParam.0 as *mut _));
-                }
                 DispatchMessageW(&message);
             }
         });
-        receiver.recv().is_ok_and(|works| works).then_some(keys)
+        keys.0.window.store(receiver.recv().ok()?, Ordering::SeqCst);
+        Some(keys)
     }
 
+    /// What was pressed until this moment.
     pub fn pressed(&self) -> Pressed {
+        let window = HWND(self.0.window.load(Ordering::SeqCst) as *mut _);
+        // Its thread may not have come to the last keys yet.
+        unsafe { SendMessageW(window, WM_CATCH_UP, None, None) };
         Pressed {
             letters: self.0.letters.load(Ordering::SeqCst),
             others: self.0.others.load(Ordering::SeqCst),
@@ -71,7 +75,9 @@ impl Keys {
         let now = unsafe { GetTickCount() };
         Duration::from_millis(now.wrapping_sub(self.0.last.load(Ordering::SeqCst)) as u64)
     }
+}
 
+impl Counts {
     unsafe fn count(&self, input: HRAWINPUT) {
         let mut data = RAWINPUT::default();
         let mut size = size_of::<RAWINPUT>() as u32;
@@ -91,12 +97,10 @@ impl Keys {
         let counter = match key.VKey {
             // Shift, Ctrl, Alt, Windows and the locks do nothing alone.
             0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0x90 | 0x91 | 0xA0..=0xA5 | 0xFF => return,
-            0x20 | 0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xE2 | 0xE7 if !is_shortcut => {
-                &self.0.letters
-            }
-            _ => &self.0.others,
+            0x20 | 0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xE2 | 0xE7 if !is_shortcut => &self.letters,
+            _ => &self.others,
         };
-        self.0.last.store(unsafe { GetTickCount() }, Ordering::SeqCst);
+        self.last.store(unsafe { GetTickCount() }, Ordering::SeqCst);
         counter.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -104,7 +108,21 @@ impl Keys {
 /// A window that nobody sees and that hears about every key.
 unsafe fn listen() -> Result<HWND> {
     unsafe extern "system" fn procedure(window: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-        unsafe { DefWindowProcW(window, m, w, l) }
+        unsafe {
+            let counts = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Counts;
+            match (m, counts.as_ref()) {
+                (WM_INPUT, Some(counts)) => counts.count(HRAWINPUT(l.0 as *mut _)),
+                (WM_CATCH_UP, _) => {
+                    let mut message = MSG::default();
+                    let filter = (WM_INPUT, WM_INPUT, PM_REMOVE);
+                    while PeekMessageW(&mut message, None, filter.0, filter.1, filter.2).as_bool() {
+                        DispatchMessageW(&message);
+                    }
+                }
+                _ => {}
+            }
+            DefWindowProcW(window, m, w, l)
+        }
     }
     unsafe {
         let name = w!("OopskeyKeys");
