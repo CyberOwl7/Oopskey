@@ -112,6 +112,14 @@ pub fn replace_before_caret(count: usize, text: &str, is_quiet: impl Fn() -> boo
         && ask(window, EM_REPLACESEL, 1, text.as_ptr() as isize).is_some()
 }
 
+/// Puts the caret of a rich text box behind what is selected.
+pub fn end_selection() -> bool {
+    let Some(window) = rich_text_box() else { return false };
+    let Some(both) = ask(window, EM_GETSEL, 0, 0) else { return false };
+    let end = both >> 16 & 0xFFFF;
+    end != 0xFFFF && ask(window, EM_SETSEL, end, end as isize).is_some()
+}
+
 /// The keyboard of the window in front. Any German one has Y and Z swapped, others mostly don't.
 pub fn keyboard_layout() -> Layout {
     const GERMAN: usize = 0x07;

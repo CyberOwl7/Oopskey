@@ -272,6 +272,9 @@ impl Field {
             return false;
         }
         let _hold = Hold::start();
+        if self.is_rich_text() {
+            return is_quiet() && system::end_selection();
+        }
         let keys = press(VK_RIGHT);
         is_quiet() && unsafe { SendInput(&keys, size_of::<INPUT>() as i32) } == keys.len() as u32
     }
