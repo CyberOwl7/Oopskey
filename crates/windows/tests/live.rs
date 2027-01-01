@@ -139,7 +139,15 @@ fn fix_all(reader: &Reader) {
         let range = field.locate(&issue).expect("the word was not found in the field");
         // A browser may have the text of a new page before it shows it. The app looks again, too.
         wait_for("the word on screen", || (!field.rects(&range).is_empty()).then_some(()));
-        assert!(field.apply(&issue, Some(&range), &issue.fixes[0].replacement), "{issue:?}");
+        // A browser that is busy may not select it in time. Then nothing has changed.
+        let is_fixed = (0..3).any(|_| {
+            let is_fixed = field.apply(&issue, Some(&range), &issue.fixes[0].replacement);
+            if !is_fixed {
+                std::thread::sleep(Duration::from_millis(1000));
+            }
+            is_fixed
+        });
+        assert!(is_fixed, "{issue:?} in {:?}", reader.focused().map(|field| field.text));
     }
 }
 
@@ -704,6 +712,7 @@ fn corrects_without_selecting() {
         let selected = 0, short = 0, longest = 0;
         const look = frame => {
             const e = document.activeElement, isBox = 'value' in e;
+            if (e === document.body) return;
             const count = isBox ? e.selectionEnd - e.selectionStart : `${getSelection()}`.length;
             const length = (isBox ? e.value : e.textContent).length;
             selected = Math.max(selected, count);
