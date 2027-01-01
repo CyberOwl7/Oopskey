@@ -58,6 +58,7 @@ fn corrects_what_was_just_typed() {
         // It could be "to be" as well as "one".
         ("It is ready obe used ", "It is ready obe used "),
         ("wuz that you ", "wuz that you "),
+        ("Also, anayalze the examples. ", "Also, analyze the examples. "),
         ("Das ist warscheinlich viel leicht so. ", "Das ist wahrscheinlich vielleicht so. "),
         ("Wegen dem schlechten Wetter blieb ich. ", "Wegen des schlechten Wetters blieb ich. "),
     ] {
