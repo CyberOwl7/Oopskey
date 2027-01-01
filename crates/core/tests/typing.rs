@@ -55,7 +55,7 @@ fn corrects_what_was_just_typed() {
         ("Thiz iz a test. ", "This is a test. "),
         // The first letter of the next word came too early.
         ("I still can notice ith happening. ", "I still can notice it happening. "),
-        ("You can come ith him now. ", "You can come ith him now. "),
+        ("You can come ith him now. ", "You can come with him now. "),
         ("Ther are many ways ", "There are many ways "),
         ("The sofware is slow ", "The software is slow "),
         // It could be "to be" as well as "one".
