@@ -43,6 +43,7 @@ pub struct Field {
     access: Access,
 }
 
+#[derive(Clone)]
 enum Access {
     /// The field can say where each word is on screen.
     Ranges { pattern: IUIAutomationTextPattern, visible: Range },
@@ -214,6 +215,21 @@ impl Field {
         };
         let is_address_bar = class.contains("omnibox") || id.contains("urlbar");
         self.knows_positions() && (!is_address_bar || is_search(&self.text))
+    }
+
+    /// The field as it will be once a space has been typed at `caret`, if a `correction` can then be
+    /// made with keys alone, which the app gets in the right order.
+    pub fn after_space(&self, caret: usize, correction: &Correction) -> Option<Self> {
+        if correction.behind > MOST_RETYPED || system::is_text_box(&self.class()) {
+            return None;
+        }
+        let mut text = self.text.clone();
+        text.insert(byte_index(&text, caret), ' ');
+        let (element, access) = (self.element.clone(), self.access.clone());
+        let caret = Some(caret + 1);
+        let field =
+            Self { element, bounds: self.bounds, text, caret, has_selection: false, access };
+        field.is_for_prose().then_some(field)
     }
 
     fn class(&self) -> String {

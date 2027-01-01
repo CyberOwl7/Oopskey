@@ -1,6 +1,6 @@
 //! The worker thread: follows the focused field, checks it and publishes what to mark.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,12 @@ const PAUSE: Duration = Duration::from_millis(1200);
 
 /// The same while somebody types and wants mistakes corrected.
 const TYPING_TICK: Duration = Duration::from_millis(30);
+/// The same right after a space, which finishes a word.
+const SPACE_TICK: Duration = Duration::from_millis(8);
+/// How long that lasts.
+const AFTER_SPACE: Duration = Duration::from_millis(120);
+/// How old the last look at the field may be for a correction without another look.
+const FRESH: Duration = Duration::from_millis(100);
 /// An app that takes this long to say what has the focus did not really answer.
 const BUSY: Duration = Duration::from_millis(500);
 /// How long keys may wait until the field shows what was typed before them. Nobody notices that.
@@ -57,6 +63,18 @@ pub enum Command {
     Pause(bool),
     /// The dictionary or the ignore list has changed.
     Reload,
+    /// The space bar was pressed.
+    Space,
+}
+
+/// What to correct as soon as a space is typed.
+struct Prepared {
+    /// What was pressed before that.
+    pressed: Pressed,
+    /// The field with the space.
+    field: Field,
+    correction: Correction,
+    looked: Instant,
 }
 
 #[derive(Clone, PartialEq)]
@@ -91,6 +109,10 @@ pub struct Watcher {
     paused: bool,
     view: SharedView,
     notify: Box<dyn Fn()>,
+    /// To be told about spaces.
+    commands: Sender<Command>,
+    last_space: Instant,
+    prepared: Option<Prepared>,
     field: Option<Field>,
     found: Vec<(Issue, Option<Range>)>,
     /// Whether `found` belongs to the text that is in the field.
@@ -98,6 +120,8 @@ pub struct Watcher {
     generation: u64,
     text_changed: Instant,
     last_look: Instant,
+    /// When the field was last about to be read.
+    looked: Instant,
     auto: AutoCorrect,
     /// The last correction and when it was made, until the field shows it.
     expected: Option<(Made, Instant)>,
@@ -129,7 +153,7 @@ pub struct Watcher {
 
 impl Watcher {
     pub fn run(
-        commands: Receiver<Command>,
+        (sender, commands): (Sender<Command>, Receiver<Command>),
         view: SharedView,
         store: Store,
         settings: Settings,
@@ -145,12 +169,16 @@ impl Watcher {
             paused: false,
             view,
             notify,
+            commands: sender,
+            last_space: Instant::now(),
+            prepared: None,
             field: None,
             found: Vec::new(),
             is_checked: false,
             generation: 0,
             text_changed: Instant::now(),
             last_look: Instant::now(),
+            looked: Instant::now(),
             auto: AutoCorrect::default(),
             expected: None,
             returned: None,
@@ -171,7 +199,20 @@ impl Watcher {
         loop {
             let types =
                 watcher.settings.auto_correct && watcher.text_changed.elapsed() < IDLE_AFTER;
-            match commands.recv_timeout(if types { TYPING_TICK } else { TICK }) {
+            let tick = if types && watcher.last_space.elapsed() < AFTER_SPACE {
+                SPACE_TICK
+            } else if types {
+                TYPING_TICK
+            } else {
+                TICK
+            };
+            match commands.recv_timeout(tick) {
+                Ok(Command::Space) => {
+                    watcher.last_space = Instant::now();
+                    if watcher.correct_at_once() {
+                        continue;
+                    }
+                }
                 Ok(command) => watcher.obey(command),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -207,13 +248,61 @@ impl Watcher {
                 self.settings = settings;
             }
             Command::Pause(paused) => self.paused = paused,
+            Command::Space => {}
             Command::Reload => {
                 self.checker.set_words(self.store.words());
                 self.checker.set_ignored(self.store.ignored());
             }
         }
         self.field = None;
+        self.prepared = None;
         self.last_look = Instant::now() - 2 * IDLE_TICK;
+    }
+
+    /// Corrects the word that a space has just finished. What to do is known already, so nobody has to
+    /// wait for the field to show the space.
+    fn correct_at_once(&mut self) -> bool {
+        let Some(Prepared { pressed: before, field, correction, looked }) = self.prepared.take()
+        else {
+            return false;
+        };
+        let Some(keys) = self.keys.clone() else { return false };
+        // Nothing but that one space.
+        let pressed = Pressed { letters: before.letters + 1, spaces: before.spaces + 1, ..before };
+        let is_same_window = system::foreground().is_some_and(|(window, _)| window == self.window);
+        if looked.elapsed() > FRESH || !is_same_window || self.expected.is_some() {
+            return false;
+        }
+        let Some(_hold) = Hold::start() else { return false };
+        let is_quiet = || {
+            system::has_space_arrived() && keys.pressed() == pressed && !system::holds_modifier()
+        };
+        if !field.correct(&correction, is_quiet) {
+            return false;
+        }
+        let (new, old) = (correction.right.chars().count(), correction.wrong.chars().count());
+        self.auto.follow(&field.text);
+        self.settled = field.caret.map(|caret| (pressed, caret + new - old));
+        self.expected = Some((self.auto.made(correction), Instant::now()));
+        self.text_changed = Instant::now();
+        true
+    }
+
+    /// Finds out what there will be to correct once the word at the caret is finished.
+    fn prepare(&mut self, field: &Field, caret: usize) {
+        let mut around = field.text.chars().skip(caret.saturating_sub(1));
+        let is_word_end = caret > 0
+            && around.next().is_some_and(|c| !c.is_whitespace())
+            && around.next().is_none_or(char::is_whitespace);
+        let Some(pressed) = self.pressed.filter(|_| is_word_end && !self.types_without_keys) else {
+            return;
+        };
+        // From here on, it only counts if the space bar was pressed again.
+        system::has_space_arrived();
+        self.prepared = self.auto.after_space(&mut self.checker, caret).and_then(|correction| {
+            let field = field.after_space(caret, &correction)?;
+            Some(Prepared { pressed, field, correction, looked: self.looked })
+        });
     }
 
     fn look(&mut self) {
@@ -242,8 +331,11 @@ impl Watcher {
             return self.clear();
         }
         if self.settings.auto_correct && self.keys.is_none() {
-            self.keys = Keys::watch();
+            let commands = self.commands.clone();
+            self.keys = Keys::watch(move || _ = commands.send(Command::Space));
         }
+        self.prepared = None;
+        self.looked = Instant::now();
         let pressed = self.keys.as_ref().map(Keys::pressed);
         if pressed != self.pressed {
             self.types_without_keys = false;
@@ -394,7 +486,7 @@ impl Watcher {
         }
         let rests = self.text_changed.elapsed() >= REST;
         let Some(correction) = self.auto.next(&mut self.checker, caret, rests) else {
-            return;
+            return self.prepare(field, caret);
         };
         if system::holds_modifier() {
             return;

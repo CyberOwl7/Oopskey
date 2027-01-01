@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -87,7 +87,7 @@ pub struct Checker {
     /// The last finished sentences that were looked at, and what to correct in them.
     finished: (String, Vec<Issue>),
     /// The same for the sentence that is being typed, up to its last finished word.
-    unfinished: (String, Vec<Issue>),
+    unfinished: VecDeque<(String, Vec<Issue>)>,
 }
 
 impl Checker {
@@ -235,10 +235,14 @@ impl Checker {
     /// the mark behind the last finished word.
     pub(crate) fn sure_issues(&mut self, line: &str) -> Vec<Issue> {
         // The same is asked many times while the next word is typed, and must take no time then.
-        if self.unfinished.0 != line {
-            self.unfinished = (line.to_owned(), self.find_sure_issues(line));
-        }
-        let wanted = self.unfinished.1.iter().filter(|issue| !self.is_accepted(issue));
+        let known = self.unfinished.iter().position(|(text, _)| text == line);
+        let index = known.unwrap_or_else(|| {
+            self.unfinished.push_front((line.to_owned(), self.find_sure_issues(line)));
+            // The line as it is, and as it will be with the next space.
+            self.unfinished.truncate(4);
+            0
+        });
+        let wanted = self.unfinished[index].1.iter().filter(|issue| !self.is_accepted(issue));
         wanted.cloned().collect()
     }
 
@@ -248,8 +252,14 @@ impl Checker {
         };
         let mut languages = self.languages.clone();
         languages.sort_by_key(|l| *l != language);
-        let mut certain = self.engines.mend(&languages, line, false);
-        certain.extend(self.engines.sure_spellings(&languages, line));
+        // Each of these takes a while, and the person goes on typing.
+        let (mut certain, spellings, found) = std::thread::scope(|scope| {
+            let certain = scope.spawn(|| self.engines.mend(&languages, line, false));
+            let spellings = scope.spawn(|| self.engines.sure_spellings(&languages, line));
+            let found = self.check_line(language, line);
+            (certain.join().unwrap_or_default(), spellings.join().unwrap_or_default(), found)
+        });
+        certain.extend(spellings);
         let is_english = self.language_of_line(&languages, line) == Language::English;
         let last_word = line.trim_end().rfind(char::is_whitespace).unwrap_or(0);
         let is_certain = |issue: &Issue| {
@@ -260,7 +270,14 @@ impl Checker {
                 .any(|(wrong, right)| *wrong == range && *right == issue.fixes[0].replacement)
         };
         let last_word = line[..last_word].chars().count();
-        let found = self.check_line(language, line).into_iter().filter(|found| {
+        let found = found.into_iter().map(|mut found| {
+            if let Some(word) = self.before_early_letter(&languages, line, &found.issue) {
+                found.issue.fixes.retain(|fix| fix.replacement == word);
+                found.is_sure = true;
+            }
+            found
+        });
+        let found = found.filter(|found| {
             let issue = &found.issue;
             // Whether another word fits the sentence is only clear once it goes on.
             let is_sure = found.is_sure && issue.end <= last_word;
@@ -290,6 +307,29 @@ impl Checker {
                     || issue.end <= last_word && is_misspelling(issue, found.is_sure))
         });
         found.map(|found| self.without_new_capital(&languages, line, found.issue)).collect()
+    }
+
+    /// The word that is meant by "ith happening": the first letter of the next word came too early, before
+    /// the space. Only if the sentence doesn't make another word likelier, as in "come ith him".
+    fn before_early_letter(
+        &self,
+        languages: &[Language],
+        line: &str,
+        issue: &Issue,
+    ) -> Option<String> {
+        let (at, letter) = issue.text.char_indices().next_back()?;
+        let word = &issue.text[..at];
+        let behind = &line[byte_index(line, issue.end)..];
+        let (next, _) = behind.strip_prefix([' ', '\u{a0}'])?.split_once(char::is_whitespace)?;
+        // "it's" is "it" too.
+        let best = issue.fixes.iter().find(|fix| !fix.replacement.contains(['\'', '’']))?;
+        let is_early = issue.kind == Kind::Spelling
+            && word.chars().count() > 1
+            && next.chars().count() > 1
+            && next.starts_with(letter)
+            && best.replacement == word
+            && self.engines.is_everyday(languages, word);
+        is_early.then(|| word.to_owned())
     }
 
     /// Whether only one word comes into question, and that is one of the most common of all. "Thiz" is

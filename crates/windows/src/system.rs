@@ -66,6 +66,12 @@ pub fn holds_modifier() -> bool {
         .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
 }
 
+/// Whether the space bar was pressed since this was last asked, and has reached the app. Programs with a
+/// keyboard hook hear of a key before that.
+pub fn has_space_arrived() -> bool {
+    unsafe { GetAsyncKeyState(VK_SPACE.0 as i32) != 0 }
+}
+
 /// Whether a control with this name of its class is the rich text box of Windows, as in Notepad.
 pub fn is_rich_text_box(class: &str) -> bool {
     class.to_lowercase().contains("richedit")

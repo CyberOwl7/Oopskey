@@ -709,16 +709,23 @@ fn keeps_keys_in_order_beside_a_keyboard_hook() {
 #[test]
 fn corrects_without_selecting() {
     const LOOK: &str = r#"<script>
-        let selected = 0, short = 0, longest = 0;
+        let selected = 0, short = 0, longest = 0, space = 0, text = '', waits = [];
+        const words = ['received', 'the ', 'separate'];
+        // Oopskey's own keys have no place on the keyboard.
+        addEventListener('keydown', e => { if (e.code === 'Space') space = performance.now() }, true);
         const look = frame => {
             const e = document.activeElement, isBox = 'value' in e;
             if (e === document.body) return;
             const count = isBox ? e.selectionEnd - e.selectionStart : `${getSelection()}`.length;
-            const length = (isBox ? e.value : e.textContent).length;
+            text = (isBox ? e.value : e.textContent).replaceAll('\u00a0', ' ');
+            const length = text.length;
+            if (text.includes(words[waits.length]))
+                waits.push(Math.round(performance.now() - space));
             selected = Math.max(selected, count);
             if (frame && length < longest) short++;
             longest = Math.max(longest, length);
-            document.title = `selected ${selected}, ${short} frames with letters missing`;
+            document.title = `selected ${selected}, ${short} frames with letters missing, ` +
+                `corrected after ${waits} ms`;
         };
         for (const event of ['selectionchange', 'keydown', 'input'])
             document.addEventListener(event, () => look(false), true);

@@ -15,6 +15,8 @@ const MOST_TYPED: usize = 30;
 const REACH: usize = 120;
 /// The same for the grammar of a whole sentence, which is only known at its end.
 const SENTENCE_REACH: usize = 200;
+/// After this many words, a sentence is looked at without the one before.
+const FEW_WORDS: usize = 4;
 /// Corrections that are remembered, to notice when one is taken back.
 const REMEMBERED: usize = 20;
 /// How much of the text before a correction tells it from others.
@@ -169,7 +171,10 @@ impl AutoCorrect {
         let whole = whole
             .into_iter()
             .filter_map(|issue| self.correction_of(issue, from, finished, caret, SENTENCE_REACH));
-        let from = start_of(1);
+        // The one before is done after a few more words, and would only take time.
+        let current: String = text(to..finished + 1);
+        let has_begun = current.split_whitespace().count() > FEW_WORDS;
+        let from = if has_begun { to } else { start_of(1) };
         let sure = checker.sure_issues(&text(from..finished + 1));
         let sure = sure
             .into_iter()
@@ -180,6 +185,19 @@ impl AutoCorrect {
             .into_iter()
             .rev()
             .max_by_key(|correction| correction.start + correction.wrong.chars().count())
+    }
+
+    /// What `next` would say if a space were typed at `caret` now.
+    pub fn after_space(&mut self, checker: &mut Checker, caret: usize) -> Option<Correction> {
+        if caret > self.text.len() || self.typed.end != caret {
+            return None;
+        }
+        self.text.insert(caret, ' ');
+        self.typed.end += 1;
+        let correction = self.next(checker, caret + 1, false);
+        self.typed.end -= 1;
+        self.text.remove(caret);
+        correction
     }
 
     /// Makes a correction of an issue in the text that starts at `from`, if it may be corrected.
