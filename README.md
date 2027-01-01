@@ -12,18 +12,19 @@ You need Windows 10 or 11 with
 
 Clone this repository and run `scripts\Install Oopskey.cmd`, with a double-click or as a task in [RepoDeck](https://github.com/CyberOwl7/repodeck), where it is also behind the Deploy button. It builds Oopskey, puts it in `%LOCALAPPDATA%\Programs\Oopskey` and the start menu, and starts it. Run it again after a pull to update. Only building needs the internet, Oopskey itself never does.
 
-To remove Oopskey, turn off "Start with Windows" in the tray menu, quit it, and delete that folder and the start menu entry.
+To remove Oopskey, turn off "Start with Windows" in its settings, quit it, and delete that folder and the start menu entry.
 
 ## Using it
 
-Start Oopskey. It has no window, only an icon in the tray. Mistakes in the text field you are typing in get an underline: a red wave for spelling, a blue line for grammar.
+Start Oopskey. It works from an icon in the tray, and its settings are behind that icon. Mistakes in the text field you are typing in get an underline: a red wave for spelling, a blue line for grammar.
 
 - Rest the mouse on an underline to see suggestions, and click one to apply it.
-- Or press **Ctrl+Alt+O** to open the mistake nearest the caret, then a number key to pick. Press it again for the mistake before that one, or Esc to close.
+- Or press **Ctrl+Alt+O** to open the mistake nearest the caret, then a number key to pick. Press it again for the mistake before that one, or Esc to close. The settings can change this shortcut or turn it off.
 - To have mistakes corrected while you type, click the tray icon and turn on "Correct mistakes automatically". It is off at first. It changes only what is certainly wrong and was just typed, when you pause for a moment. Ctrl+Z takes a correction back, and then that word stays as you wrote it. Everything else is still underlined.
-- Click the tray icon to pause, to leave one app alone, to turn German or English off, to see unsure suggestions too, to edit your dictionary, or to start Oopskey with Windows.
+- Click the tray icon to pause or to leave one app alone.
+- **Settings** in that menu, or starting Oopskey a second time, opens a window with everything else: German and English, unsure suggestions, the shortcut, the apps that are left alone, your dictionary, what you chose to ignore, a dark or light theme, and starting with Windows. Changes count at once.
 
-If you use [Beckon](https://github.com/CyberOwl7/Beckon), Oopskey pauses by itself while a game that Beckon recognizes is in front: it reads, marks and corrects nothing there. It goes on as soon as you switch to another window. "Pause in games" in the tray menu turns this off. The entry is only there while Beckon runs, and Oopskey works the same without it. The two talk through a window message on your PC, never over a network.
+If you use [Beckon](https://github.com/CyberOwl7/Beckon), Oopskey pauses by itself while a game that Beckon recognizes is in front: it reads, marks and corrects nothing there. It goes on as soon as you switch to another window. "Pause in games" in the settings turns this off. Oopskey works the same without Beckon. The two talk through a window message on your PC, never over a network.
 
 Some fields don't say where their words are on screen. Those get a red badge in the corner instead of underlines.
 
@@ -31,10 +32,10 @@ Some fields don't say where their words are on screen. Those get a red badge in 
 
 - Password fields and read-only text.
 - Games, when Beckon is running.
-- Terminals and password managers. The list is in `settings.json`.
+- Terminals and password managers. The list is under Apps in the settings.
 - Links, paths, file names, @names, #tags and code-like words.
 - Lines that are mostly neither German nor English.
-- Small letters at the start, missing commas and missing periods in quick chat messages. "Also show unsure suggestions" in the tray menu brings the commas back.
+- Small letters at the start, missing commas and missing periods in quick chat messages. "Also show unsure suggestions" in the settings brings the commas back.
 
 Windows does not let a normal program read the windows of a program that runs as administrator, so those are not checked. The same goes for apps that draw their own text without telling Windows about it, such as Google Docs and most games.
 
@@ -50,7 +51,7 @@ It saves three files in `%APPDATA%\Oopskey`: `settings.json`, `dictionary.txt` (
 | --- | --- |
 | `vendor/flickwort` | [Flickwort](https://github.com/CyberOwl7/Flickwort) as a submodule. Its engine reads whole sentences with a small neural network that runs on the processor, and looks up mistakes that are known word by word. All correction data is there. |
 | `crates/core` | Turns what the engine finds into issues for a text field, and decides what to correct automatically. Works on any system. |
-| `crates/windows` | Reading fields, underlines, suggestions and the tray icon. |
+| `crates/windows` | Reading fields, underlines, suggestions, the tray menu and the settings. Its windows follow the look of Beckon. |
 
 ```
 git clone --recurse-submodules https://github.com/CyberOwl7/Oopskey

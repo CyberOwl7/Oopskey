@@ -233,3 +233,20 @@ fn store_round_trips_and_keeps_a_broken_file() {
     assert_eq!(std::fs::read_to_string(folder.join("settings.broken.json")).unwrap(), "{oops");
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn older_settings_get_the_new_ones_and_words_can_go() {
+    let folder = std::env::temp_dir().join(format!("oopskey-words-{}", std::process::id()));
+    let store = Store::new(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("settings.json"), r#"{"german":false}"#).unwrap();
+    assert_eq!(store.settings(), Settings { german: false, ..Settings::default() });
+    store.add_word("Flickwort").unwrap();
+    store.add_word("Beckon").unwrap();
+    store.remove_word("Flickwort").unwrap();
+    assert_eq!(store.words(), ["Beckon"]);
+    store.ignore("spelling\tteh").unwrap();
+    store.stop_ignoring("spelling\tteh").unwrap();
+    assert!(store.ignored().is_empty());
+    std::fs::remove_dir_all(folder).unwrap();
+}

@@ -4,8 +4,14 @@
 pub mod app;
 mod beckon;
 mod canvas;
+mod dialog;
+mod draw;
+mod menu;
 mod overlay;
 mod popup;
 pub mod reader;
+mod settings;
 mod system;
+mod textbox;
+mod textfield;
 mod watcher;
