@@ -327,6 +327,9 @@ fn the_app_underlines_suggests_and_fixes() {
         mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
         mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
     }
+    std::thread::sleep(Duration::from_millis(1000));
+    let (now, text) = (shown(w!("OopskeyPopup")), package_field(&reader).map(|field| field.text));
+    println!("clicked on the card at {card:?}, which is at {now:?} now, and the text is {text:?}");
     wait_for("the clicked fix", || package_field(&reader).filter(|f| !f.text.contains("recieved")));
     unsafe { SetCursorPos(5, 5).unwrap() };
 

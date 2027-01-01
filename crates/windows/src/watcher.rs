@@ -270,6 +270,10 @@ impl Watcher {
         if !self.is_checked && !has_corrected {
             self.is_checked = true;
             let issues = self.checker.check(&field.text);
+            // Browsers make a new field of the same one at times. An open card stays open then.
+            if !issues.iter().eq(self.found.iter().map(|(issue, _)| issue)) {
+                self.generation += 1;
+            }
             self.found = issues
                 .into_iter()
                 .map(|issue| {
@@ -277,7 +281,6 @@ impl Watcher {
                     (issue, range)
                 })
                 .collect();
-            self.generation += 1;
         }
         if self.is_checked {
             self.publish(&field);
