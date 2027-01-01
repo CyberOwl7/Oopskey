@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::built_in::Before;
+
 /// Whether the app's windows are dark or light.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -27,6 +29,9 @@ pub struct Settings {
     /// Correct certain mistakes while typing, without asking.
     #[serde(default)]
     pub auto_correct: bool,
+    /// Turn off the spellcheck of Windows, browsers and other programs.
+    #[serde(default)]
+    pub turn_off_built_in: bool,
     /// Do nothing in windows that Beckon says are games.
     #[serde(default = "yes")]
     pub pause_in_games: bool,
@@ -77,6 +82,7 @@ impl Default for Settings {
             english: true,
             unsure_suggestions: false,
             auto_correct: false,
+            turn_off_built_in: false,
             pause_in_games: true,
             excluded_apps: default_excluded(),
             theme: Look::default(),
@@ -153,6 +159,24 @@ impl Store {
         remove_line(&self.dictionary_path(), word)
     }
 
+    fn before_path(&self) -> PathBuf {
+        self.folder.join("built-in-spellcheck.json")
+    }
+
+    /// How the spellcheck of other programs was before Oopskey turned it off.
+    pub fn before(&self) -> Before {
+        let text = fs::read_to_string(self.before_path()).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    pub fn save_before(&self, before: &Before) -> io::Result<()> {
+        if before.is_empty() {
+            return fs::remove_file(self.before_path());
+        }
+        let json = serde_json::to_string_pretty(before).map_err(io::Error::other)?;
+        write_whole(&self.before_path(), &json)
+    }
+
     pub fn folder(&self) -> &Path {
         &self.folder
     }
@@ -197,7 +221,7 @@ fn remove_line(path: &Path, line: &str) -> io::Result<()> {
 }
 
 /// Writes beside the target and renames, so a crash can't leave half a file.
-fn write_whole(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write_whole(path: &Path, text: &str) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }

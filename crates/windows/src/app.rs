@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 use crate::beckon;
+use crate::built_in::BuiltIn;
 use crate::dialog;
 use crate::draw::Theme;
 use crate::menu::{Entry, Menu, Pick, Pressed};
@@ -32,6 +33,8 @@ const WM_TRAY: u32 = WM_APP + 2;
 const WM_LEFT_MENU: u32 = WM_APP + 3;
 /// Oopskey was started again while it runs.
 const WM_STARTED_AGAIN: u32 = WM_APP + 4;
+/// The spellcheck of other programs was turned off or on, or waits for them.
+const WM_BUILT_IN: u32 = WM_APP + 5;
 /// In no module of the crate that is used here.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -63,6 +66,7 @@ struct App {
     store: Store,
     settings: Settings,
     paused: bool,
+    built_in: BuiltIn,
     card: Option<Card>,
     /// The underline the mouse is on, and since when.
     hover: Option<(usize, Instant)>,
@@ -165,9 +169,15 @@ pub fn run() -> Result<()> {
             let _ = PostMessageW(Some(HWND(target as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
         });
 
+        let notify = move || {
+            let main = Some(HWND(target as *mut _));
+            let _ = PostMessageW(main, WM_BUILT_IN, WPARAM(0), LPARAM(0));
+        };
+        let built_in = BuiltIn::start(store.clone(), settings.turn_off_built_in, notify);
+
         let theme = Theme::current(settings.theme);
         system::color_windows_menus(theme.dark);
-        let facts = facts(&settings, &store, false);
+        let facts = facts(&settings, &store, false, &built_in);
         let mut app = App {
             main,
             popup,
@@ -180,6 +190,7 @@ pub fn run() -> Result<()> {
             store,
             settings,
             paused: false,
+            built_in,
             card: None,
             hover: None,
             away_since: None,
@@ -257,6 +268,9 @@ unsafe extern "system" fn main_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_STARTED_AGAIN => {
             with_app(|app| app.open_settings(None));
+        }
+        WM_BUILT_IN => {
+            with_app(App::show_changes);
         }
         WM_DESTROY => unsafe { PostQuitMessage(0) },
         _ => {
@@ -429,7 +443,7 @@ unsafe extern "system" fn settings_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM)
     LRESULT(0)
 }
 
-fn facts(settings: &Settings, store: &Store, paused: bool) -> Facts {
+fn facts(settings: &Settings, store: &Store, paused: bool, built_in: &BuiltIn) -> Facts {
     Facts {
         settings: settings.clone(),
         paused,
@@ -437,6 +451,7 @@ fn facts(settings: &Settings, store: &Store, paused: bool) -> Facts {
         ignored: store.ignored(),
         startup: system::starts_with_windows(),
         beckon: beckon::state(),
+        waiting: built_in.waiting(),
         folder: store.folder().display().to_string(),
     }
 }
@@ -629,7 +644,7 @@ impl App {
     }
 
     fn facts(&self) -> Facts {
-        facts(&self.settings, &self.store, self.paused)
+        facts(&self.settings, &self.store, self.paused, &self.built_in)
     }
 
     /// Registers the shortcut, or lets go of it.
@@ -779,6 +794,10 @@ impl App {
             Act::English => self.change_settings(|s| s.english = !s.english),
             Act::Unsure => self.change_settings(|s| s.unsure_suggestions = !s.unsure_suggestions),
             Act::Auto => self.change_settings(|s| s.auto_correct = !s.auto_correct),
+            Act::BuiltIn => {
+                self.change_settings(|s| s.turn_off_built_in = !s.turn_off_built_in);
+                self.built_in.turn_off(self.settings.turn_off_built_in);
+            }
             Act::Games => self.change_settings(|s| s.pause_in_games = !s.pause_in_games),
             Act::Startup => system::set_starts_with_windows(!system::starts_with_windows()),
             Act::Look(look) => self.change_settings(|s| s.theme = look),

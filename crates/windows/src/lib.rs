@@ -3,6 +3,7 @@
 
 pub mod app;
 mod beckon;
+mod built_in;
 mod canvas;
 mod dialog;
 mod draw;

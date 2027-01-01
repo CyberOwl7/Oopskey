@@ -43,6 +43,7 @@ pub enum Act {
     English,
     Unsure,
     Auto,
+    BuiltIn,
     Games,
     Startup,
     Look(Look),
@@ -67,6 +68,8 @@ pub struct Facts {
     pub ignored: Vec<String>,
     pub startup: bool,
     pub beckon: Answer,
+    /// Programs whose own spellcheck can only change once they close.
+    pub waiting: Vec<String>,
     pub folder: String,
 }
 
@@ -224,6 +227,15 @@ impl SettingsWindow {
             None if self.recording => "Press the new keys together, or Esc to keep the old ones",
             None => "Opens the suggestions for the mistake closest to where you type",
         };
+        let off = settings.turn_off_built_in;
+        let about_built_in = match facts.waiting.as_slice() {
+            [] => "In Windows, browsers and apps with their own, so that nothing is marked twice"
+                .to_owned(),
+            names => {
+                let state = if off { "Still on" } else { "Still off" };
+                format!("{state} in {} until you quit and reopen", list(names))
+            }
+        };
         vec![
             row(
                 "Check my typing",
@@ -247,6 +259,12 @@ impl SettingsWindow {
                 "Fix nearest mistake",
                 about_shortcut,
                 Control::Shortcut(settings.shortcut.clone()),
+            ),
+            row("Other spellcheckers", "", Control::Header),
+            row(
+                "Turn off built-in spellcheck",
+                &about_built_in,
+                Control::Switch(off, Act::BuiltIn),
             ),
         ]
     }
@@ -688,6 +706,16 @@ impl SettingsWindow {
             self.scroll += (area.y - 24.0).min(0.0) + (area.y + area.h + 24.0 - height).max(0.0);
         }
         self.paint();
+    }
+}
+
+/// Names in a sentence, without the later ones when there are many.
+fn list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        [one, two, rest @ ..] => format!("{one}, {two} and {} more", rest.len()),
     }
 }
 
