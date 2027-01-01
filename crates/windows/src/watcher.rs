@@ -1,6 +1,5 @@
 //! The worker thread: follows the focused field, checks it and publishes what to mark.
 
-use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,7 +34,7 @@ const LATE: Duration = Duration::from_millis(1000);
 const REST: Duration = Duration::from_millis(600);
 /// After this long, a field counts as a new one.
 const AWAY: Duration = Duration::from_secs(3);
-/// This many corrections in a row may go wrong before a window gets no more.
+/// This many corrections in a row may go wrong before a field gets no more.
 const MOST_FAILURES: usize = 3;
 /// How long an answer about the window in front counts. A game may go full screen later.
 const GAME_CHECK: Duration = Duration::from_secs(2);
@@ -109,8 +108,8 @@ pub struct Watcher {
     settled: Option<(Pressed, usize)>,
     /// How many corrections in a row went wrong.
     failures: usize,
-    /// Windows where corrections don't work. They get no more.
-    unsuited: HashSet<isize>,
+    /// Whether corrections don't work in this field. It gets no more.
+    is_unsuited: bool,
     window: isize,
     app: String,
     is_game: bool,
@@ -150,7 +149,7 @@ impl Watcher {
             pressed: None,
             settled: None,
             failures: 0,
-            unsuited: HashSet::new(),
+            is_unsuited: false,
             window: 0,
             app: String::new(),
             is_game: false,
@@ -247,6 +246,9 @@ impl Watcher {
             self.settled = None;
             self.expected = None;
             self.returned = None;
+            // A browser has many sites in one window, and only some of them are difficult.
+            self.failures = 0;
+            self.is_unsuited = false;
         }
         if !same_text {
             if same_field {
@@ -313,7 +315,7 @@ impl Watcher {
                 // It was not taken back, and the message was not sent either.
                 self.failures += 1;
                 if self.failures >= MOST_FAILURES {
-                    self.unsuited.insert(self.window);
+                    self.is_unsuited = true;
                 }
             }
             self.expected = None;
@@ -328,7 +330,7 @@ impl Watcher {
                 self.returned = None;
             }
         }
-        let is_wanted = self.settings.auto_correct && !self.unsuited.contains(&self.window);
+        let is_wanted = self.settings.auto_correct && !self.is_unsuited;
         let Some(caret) = field.caret.filter(|_| is_wanted && !field.has_selection) else {
             return;
         };
