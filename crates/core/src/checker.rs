@@ -288,7 +288,9 @@ impl Checker {
                 return true;
             }
             // In "thisi s", the last letter belongs to what comes next.
-            if issue.end > last_word && self.engines.has_letter_of_next(&languages, &issue.text) {
+            let is_followed = line[byte_index(line, issue.end)..].chars().eq([' '])
+                || line[byte_index(line, issue.end)..].chars().eq(['\u{a0}']);
+            if is_followed && self.engines.has_letter_of_next(&languages, &issue.text) {
                 return false;
             }
             let is_everyday = issue.end <= last_word && self.is_everyday_slip(&languages, issue);

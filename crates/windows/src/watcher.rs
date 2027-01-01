@@ -140,6 +140,8 @@ pub struct Watcher {
     fresh: usize,
     /// What was pressed when a field surely showed everything, and where the caret was then.
     settled: Option<(Pressed, usize)>,
+    /// What was pressed and where the caret was when it was last seen right behind a letter.
+    in_word: Option<(Pressed, usize)>,
     /// How many corrections in a row went wrong.
     failures: usize,
     /// Whether corrections don't work in this field. It gets no more.
@@ -189,6 +191,7 @@ impl Watcher {
             counted: None,
             fresh: 0,
             settled: None,
+            in_word: None,
             failures: 0,
             is_unsuited: false,
             window: 0,
@@ -268,7 +271,12 @@ impl Watcher {
         };
         let Some(keys) = self.keys.clone() else { return false };
         // Nothing but that one space.
-        let pressed = Pressed { letters: before.letters + 1, spaces: before.spaces + 1, ..before };
+        let pressed = Pressed {
+            letters: before.letters + 1,
+            spaces: before.spaces + 1,
+            after_space: 0,
+            ..before
+        };
         let is_same_window = system::foreground().is_some_and(|(window, _)| window == self.window);
         if looked.elapsed() > FRESH || !is_same_window || self.expected.is_some() {
             return false;
@@ -363,6 +371,7 @@ impl Watcher {
         if is_new {
             self.auto.enter(&field.text);
             self.settled = None;
+            self.in_word = None;
             self.expected = None;
             self.returned = None;
             // A browser has many sites in one window, and only some of them are difficult.
@@ -493,7 +502,7 @@ impl Watcher {
         let Some(caret) = field.caret.filter(|_| is_wanted && !field.has_selection) else {
             return;
         };
-        if !self.shows_all_that_was_typed(caret) || !field.is_for_prose() {
+        if !self.shows_all_that_was_typed(field, caret) || !field.is_for_prose() {
             trace(format_args!("behind"));
             return;
         }
@@ -557,13 +566,32 @@ impl Watcher {
 
     /// Whether the field is not behind what was typed. Each letter moved the caret by one since it
     /// was last certain. After a longer pause it is certain again.
-    fn shows_all_that_was_typed(&mut self, caret: usize) -> bool {
+    fn shows_all_that_was_typed(&mut self, field: &Field, caret: usize) -> bool {
+        let has_new_space = self.shows_new_space(field, caret);
         let pause = if self.lacks_letters(caret) { PATIENCE } else { LONG_BREATH };
-        let is_certain = self.is_up_to_date(self.pressed, caret) || self.no_key_since_look(pause);
+        let is_certain = has_new_space
+            || self.is_up_to_date(self.pressed, caret)
+            || self.no_key_since_look(pause);
         if is_certain {
             self.settled = self.pressed.map(|pressed| (pressed, caret));
         }
         is_certain
+    }
+
+    /// Whether the last key was a space, and the field has just got one. Keys arrive in order, so all
+    /// that were pressed before have arrived too. This needs no pause after a click or a shortcut.
+    fn shows_new_space(&mut self, field: &Field, caret: usize) -> bool {
+        let Some(now) = self.pressed else { return false };
+        let last = caret.checked_sub(1).and_then(|at| field.text.chars().nth(at));
+        if last.is_some_and(|c| !c.is_whitespace()) {
+            self.in_word = Some((now, caret));
+        }
+        let Some((then, place)) = self.in_word else { return false };
+        last.is_some_and(char::is_whitespace)
+            && now.after_space == 0
+            && now.spaces == then.spaces + 1
+            && (now.backspaces, now.others) == (then.backspaces, then.others)
+            && caret == place + now.letters - then.letters
     }
 
     /// Whether only some of the letters typed since it was last certain have moved the caret.

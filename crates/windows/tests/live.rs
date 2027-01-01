@@ -833,6 +833,7 @@ fn corrects_in_an_editor_like_the_one_of_discord() {
         for (typed, right) in [
             ("hi thisi s a test. ", "hi this is a test."),
             ("we recieved teh seperate box. ", "we received the separate box."),
+            ("teh weather is greatt. ", "the weather is great."),
         ] {
             type_by_hand(typed, gaps);
             std::thread::sleep(Duration::from_millis(1500));
@@ -840,9 +841,16 @@ fn corrects_in_an_editor_like_the_one_of_discord() {
             if now != right {
                 wrong.push(format!("round {round}: {typed:?} became {now:?}"));
             }
-            press(&[VK_CONTROL, VIRTUAL_KEY(b'A' as u16)]);
-            tap(VK_DELETE);
-            std::thread::sleep(Duration::from_millis(700));
+            if round % 2 == 0 {
+                press(&[VK_CONTROL, VIRTUAL_KEY(b'A' as u16)]);
+                tap(VK_DELETE);
+            } else {
+                for _ in 0..typed.len() + 3 {
+                    tap(VK_BACK);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(200));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

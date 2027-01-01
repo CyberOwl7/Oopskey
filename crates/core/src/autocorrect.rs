@@ -61,6 +61,8 @@ pub struct AutoCorrect {
     /// The part of `text` that was typed since the field got the focus or the caret jumped.
     typed: Range<usize>,
     done: Vec<Correction>,
+    /// Whether everything was deleted since the last correction. The same words may be typed again then.
+    is_restarted: bool,
     /// Misspelled words that the person took back, in small letters. They want them like that.
     refused: HashSet<String>,
     /// Where the person took a correction of the grammar back. The same words may be wrong elsewhere.
@@ -73,6 +75,7 @@ impl AutoCorrect {
         self.text = text.chars().collect();
         self.typed = 0..0;
         self.done.clear();
+        self.is_restarted = false;
         self.kept.clear();
     }
 
@@ -126,6 +129,13 @@ impl AutoCorrect {
         } else {
             start..new_end
         };
+        // All at once, or by typing over all of it.
+        self.is_restarted |= new.len() <= 1 && old_end - start > 1;
+        if new.iter().all(|c| c.is_whitespace()) {
+            self.done.clear();
+        }
+        // Undo brings back more than one letter at a time.
+        let is_typed = self.is_restarted && new_end - start == 1;
         self.text = new;
         let has = |start: usize, words: &str| {
             let there = self.text.get(start..).unwrap_or_default();
@@ -137,8 +147,11 @@ impl AutoCorrect {
             has(correction.start, wrong)
                 && !(right.starts_with(wrong.as_str()) && has(correction.start, right))
         };
-        let back: Vec<Correction> =
+        let mut back: Vec<Correction> =
             self.done.extract_if(.., |correction| is_back(correction)).collect();
+        if is_typed {
+            back.clear();
+        }
         for correction in &back {
             match correction.kind {
                 Kind::Spelling => _ = self.refused.insert(correction.wrong.to_lowercase()),
@@ -249,6 +262,9 @@ impl AutoCorrect {
         }
         for kept in self.kept.iter_mut().filter(|kept| kept.start > correction.start) {
             *kept = kept.start + new - old..kept.end + new - old;
+        }
+        if std::mem::take(&mut self.is_restarted) {
+            self.done.clear();
         }
         self.done.push(correction);
         if self.done.len() > REMEMBERED {

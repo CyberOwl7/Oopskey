@@ -105,6 +105,11 @@ impl Field {
                     Some((caret, has_selection)) => (Some(caret), has_selection),
                     None => (None, false),
                 };
+                // The editor of Discord has an invisible character as long as it is empty.
+                let is_empty = text.contains('\u{feff}')
+                    && text.chars().all(|c| matches!(c, '\u{feff}' | '\r' | '\n'));
+                let (text, caret) =
+                    if is_empty { (String::new(), caret.and(Some(0))) } else { (text, caret) };
                 let access = Access::Ranges { pattern, visible };
                 return Some(Self { element, bounds, text, caret, has_selection, access });
             }

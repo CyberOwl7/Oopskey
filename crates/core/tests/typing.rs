@@ -202,3 +202,24 @@ fn counted_keys_tell_typed_text_from_pasted_text() {
     field.correct();
     assert_eq!(field.text, "I recieved it and saw the ");
 }
+
+/// Who deletes everything and types the same again has not taken a correction back.
+#[test]
+fn corrects_the_same_again_after_everything_was_deleted() {
+    for way in ["at once", "with Backspace", "by typing over it"] {
+        let mut field = Field::new("");
+        for _ in 0..3 {
+            let text = field.type_in("Teh weather is greatt. ");
+            assert_eq!(text, "The weather is great. ", "deleted {way}");
+            if way == "with Backspace" {
+                while field.text.pop().is_some() {
+                    field.put("");
+                }
+            }
+            field.text.clear();
+            if way != "by typing over it" {
+                field.put("");
+            }
+        }
+    }
+}
