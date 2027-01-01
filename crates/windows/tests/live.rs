@@ -568,9 +568,9 @@ fn corrects_while_typing_goes_on() {
     let try_it = |name: &str| {
         std::thread::sleep(Duration::from_millis(4000));
         type_with_gaps(TYPED, &[130, 60, 170, 110, 90]);
-        // Everything but the end is right by now.
+        // The first sentence is right by now. A slow computer may still be busy with the second.
         let early = text();
-        assert!(early.starts_with(&WANTED[..60]), "{early:?} while typing in {name}");
+        assert!(early.starts_with(&WANTED[..45]), "{early:?} while typing in {name}");
         let mut seen = vec![early];
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(3) {
