@@ -230,7 +230,7 @@ impl SettingsWindow {
         };
         let off = settings.turn_off_built_in;
         let about_built_in = match facts.left.open.as_slice() {
-            [] => "In Windows, browsers and apps with their own, so that nothing is marked twice"
+            [] => "Also in browsers and apps, and the words that Windows suggests above your text"
                 .to_owned(),
             names => {
                 let state = if off { "Still on" } else { "Still off" };
