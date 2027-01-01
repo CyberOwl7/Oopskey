@@ -22,12 +22,16 @@ const PAUSE: Duration = Duration::from_millis(1200);
 
 /// The same while somebody types and wants mistakes corrected.
 const TYPING_TICK: Duration = Duration::from_millis(30);
+/// An app that takes this long to say what has the focus did not really answer.
+const BUSY: Duration = Duration::from_millis(500);
 /// How long keys may wait until the field shows what was typed before them. Nobody notices that.
 const CATCH_UP: Duration = Duration::from_millis(150);
 /// How much room corrections leave after the last key if keys can't be made to wait.
 const BREATH: Duration = Duration::from_millis(30);
-/// This long after the last key, every field shows what was typed.
+/// This long after the last key, a field shows what was typed, unless letters are clearly missing.
 const LONG_BREATH: Duration = Duration::from_millis(350);
+/// How long to wait for missing letters. A busy browser can stand still for seconds.
+const PATIENCE: Duration = Duration::from_millis(3000);
 /// Text that changes this long after the last key was not typed with one.
 const LATE: Duration = Duration::from_millis(1000);
 /// After this long without a change, a mark behind a word finishes the sentence.
@@ -39,7 +43,7 @@ const MOST_FAILURES: usize = 3;
 /// How long an answer about the window in front counts. A game may go full screen later.
 const GAME_CHECK: Duration = Duration::from_secs(2);
 /// How long an app may take to show a correction.
-const ARRIVAL: Duration = Duration::from_millis(1500);
+const ARRIVAL: Duration = PATIENCE;
 
 pub enum Command {
     Fix {
@@ -247,12 +251,20 @@ impl Watcher {
             self.types_without_keys = false;
         }
         self.pressed = pressed;
+        // The first look at a field can come late, after much was typed in it.
+        self.counted = self.counted.or(pressed);
         let asked = Instant::now();
         let read = self.reader.focused();
         if asked.elapsed() > Duration::from_millis(300) || read.is_none() && self.field.is_some() {
             eprintln!("TRACE read took {:?} some={}", asked.elapsed(), read.is_some());
         }
         let Some(field) = read else {
+            // Letters typed while nothing can be typed into are commands. But an app that is too
+            // busy to answer may well have a field.
+            let was_field = self.last.is_some_and(|(_, at)| at.elapsed() < AWAY);
+            if asked.elapsed() < BUSY && !was_field {
+                self.counted = self.pressed;
+            }
             return self.clear();
         };
 
@@ -465,11 +477,20 @@ impl Watcher {
     /// Whether the field is not behind what was typed. Each letter moved the caret by one since it
     /// was last certain. After a longer pause it is certain again.
     fn shows_all_that_was_typed(&mut self, caret: usize) -> bool {
-        if self.no_key_since_look(LONG_BREATH) {
+        let pause = if self.lacks_letters(caret) { PATIENCE } else { LONG_BREATH };
+        let is_certain = self.is_up_to_date(self.pressed, caret) || self.no_key_since_look(pause);
+        if is_certain {
             self.settled = self.pressed.map(|pressed| (pressed, caret));
-            return true;
         }
-        self.is_up_to_date(self.pressed, caret)
+        is_certain
+    }
+
+    /// Whether only some of the letters typed since it was last certain have moved the caret.
+    /// A caret further back than that means that the text was scrolled.
+    fn lacks_letters(&self, caret: usize) -> bool {
+        let Some((now, (then, place))) = self.pressed.zip(self.settled) else { return false };
+        let is_only_letters = now.others == then.others && now.backspaces == then.backspaces;
+        is_only_letters && (place..place + now.letters - then.letters).contains(&caret)
     }
 
     /// Whether everything that was `pressed` has moved the caret to where it is.
