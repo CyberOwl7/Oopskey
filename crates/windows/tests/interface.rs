@@ -255,11 +255,9 @@ impl Edge {
             .spawn()
             .unwrap();
         let edge = Self(process);
-        let file = data.join("Default/Preferences");
-        wait_for("Edge to start", || {
-            let is_locked = std::fs::File::open(data.join("lockfile")).is_err();
-            (is_locked && file.exists() && data.join("Local State").exists()).then_some(())
-        });
+        for name in ["lockfile", "Local State", "Default/Preferences"] {
+            wait_for(name, || data.join(name).exists().then_some(()));
+        }
         std::thread::sleep(Duration::from_secs(3));
         edge
     }

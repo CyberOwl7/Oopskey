@@ -233,7 +233,8 @@ impl SettingsWindow {
                 .to_owned(),
             names => {
                 let state = if off { "Still on" } else { "Still off" };
-                format!("{state} in {} until you quit and reopen", list(names))
+                let them = if names.len() == 1 { "it" } else { "them" };
+                format!("{state} in {} until you quit and reopen {them}", list(names))
             }
         };
         vec![

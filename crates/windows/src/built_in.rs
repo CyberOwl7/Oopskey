@@ -88,9 +88,9 @@ fn run(
     }
 }
 
-/// These programs let nobody else open their lock file while they run.
+/// These programs let nobody else write to their lock file while they run. Reading may work.
 fn is_running(lock: &Path) -> bool {
-    File::open(lock).is_err_and(|error| error.kind() != ErrorKind::NotFound)
+    File::options().write(true).open(lock).is_err_and(|error| error.kind() != ErrorKind::NotFound)
 }
 
 fn apply_to_windows(off: bool, before: &mut Before, remember: impl Fn(&Before) -> bool) {
