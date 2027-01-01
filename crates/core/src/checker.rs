@@ -186,12 +186,15 @@ impl Checker {
                         // a rare form of the word, most likely
                         issue.text.chars().next_back() == fix.replacement.chars().next_back()
                     };
+            let is_slip = is_slip || found.is_certain && is_misspelling(issue, found.is_sure);
             // Small letters can be a choice, but hardly this one.
             let is_capital = issue.text.to_lowercase() == fix.replacement.to_lowercase();
             let is_i = issue.text == "i" && fix.replacement == "I" && found.is_certain;
             is_i || is_slip
                 && !is_capital
-                && (is_sure || is_certain(issue))
+                && (is_sure
+                    || is_certain(issue)
+                    || issue.end <= last_word && is_misspelling(issue, found.is_sure))
                 && !self.is_accepted(issue)
         });
         found.map(|found| found.issue).collect()
@@ -264,7 +267,9 @@ impl Checker {
         let mut languages = self.languages.clone();
         languages.sort_by_key(|l| *l != language);
 
-        let known = self.engines.mistakes(self.language_of_line(&languages, line), line);
+        let line_language = self.language_of_line(&languages, line);
+        let is_english = line_language == Language::English;
+        let known = self.engines.mistakes(line_language, line);
         // The network understands the rest of the sentence better without these mistakes.
         let mut patched = Patched::new(line, known);
         let original = line;
@@ -289,6 +294,11 @@ impl Checker {
             if ends_with_comma && line[range.end..].trim().is_empty() && wrong.ends_with(',')
                 || wrong == "links" && replacements[0] == "Links"
             {
+                continue;
+            }
+            // "The auto correct behavior" is fine, but to the network "auto" is a car.
+            let is_phrase = matches!(fix.kind, FixKind::Order | FixKind::Grammar);
+            if is_phrase && is_english && follows_auto(line, &range) {
                 continue;
             }
             let is_line_start = line[..range.start].trim().is_empty();
@@ -466,6 +476,44 @@ fn is_slip(wrong: &str, right: &str) -> bool {
     wrong.chars().all(is_native) && (a.len() <= 1 && b.len() <= 1 || is_swapped)
 }
 
+/// Whether a longer word can hardly have been meant as anything else, even if more than one letter of
+/// it is wrong. Names and foreign words are rarely this close to an ordinary word.
+fn is_misspelling(issue: &Issue, is_sure: bool) -> bool {
+    if issue.kind != Kind::Spelling {
+        return false;
+    }
+    let wrong: Vec<char> = issue.text.to_lowercase().chars().collect();
+    let right = issue.fixes[0].replacement.to_lowercase();
+    let right: Vec<char> = right.chars().collect();
+    let has_capital = issue.text.starts_with(char::is_uppercase);
+    // Another end is another form of the word. Long words that no list has are often right.
+    let is_clear = issue.fixes.len() == 1 && wrong.len() <= 11 && wrong.last() == right.last();
+    !has_capital
+        && wrong.len() >= 5
+        && wrong.first() == right.first()
+        && right.iter().all(|c| c.is_alphabetic())
+        && (is_sure && distance(&wrong, &right) <= 2 || is_clear && distance(&wrong, &right) == 1)
+}
+
+/// How many letters are missing, too much, wrong, or swapped with the next one.
+fn distance(a: &[char], b: &[char]) -> usize {
+    let mut rows = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            rows[i][j] = if i == 0 || j == 0 {
+                i + j
+            } else {
+                let is_same = a[i - 1] == b[j - 1];
+                let other = rows[i - 1][j - 1] + usize::from(!is_same);
+                let best = other.min(rows[i - 1][j] + 1).min(rows[i][j - 1] + 1);
+                let is_swapped = i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1];
+                if is_swapped { best.min(rows[i - 2][j - 2] + 1) } else { best }
+            };
+        }
+    }
+    rows[a.len()][b.len()]
+}
+
 /// Something that is only missing has no place to underline. Then the word before it is marked
 /// too, or the one behind it at the start of a line.
 fn with_neighbor<'a>(
@@ -497,6 +545,8 @@ fn message(kind: FixKind, wrong: &str, right: &str) -> String {
     let commas = |s: &str| s.matches(',').count();
     let text = match kind {
         FixKind::Spelling => "Not spelled like this",
+        // An article that was added changes the capital as well.
+        FixKind::Order if count(right) > count(wrong) => "A word is missing",
         FixKind::Order => "The words are in the wrong order",
         FixKind::Grammar if count(right) > count(wrong) => "A word is missing",
         FixKind::Grammar if count(right) < count(wrong) => "A word is too much",
@@ -531,6 +581,13 @@ fn message_for_mistake(wrong: &str, right: &str) -> String {
         "Written as separate words"
     };
     text.to_owned()
+}
+
+/// Whether `range` has "auto" as a word of its own in it or just before it, as in "auto save".
+fn follows_auto(line: &str, range: &Range<usize>) -> bool {
+    let before = line[..range.start].split_whitespace().next_back();
+    let inside = line[range.clone()].split_whitespace();
+    before.into_iter().chain(inside).any(|word| word.eq_ignore_ascii_case("auto"))
 }
 
 fn is_mark(text: &str) -> bool {

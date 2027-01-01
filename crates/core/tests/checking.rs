@@ -235,6 +235,19 @@ fn store_round_trips_and_keeps_a_broken_file() {
 }
 
 #[test]
+fn knows_that_auto_is_not_only_a_car() {
+    let settings = Settings { unsure_suggestions: true, ..Settings::default() };
+    let mut checker = Checker::new(&settings, Layout::Qwertz);
+    for right in [
+        "I am not happy with the auto correct behavior, though.",
+        "The auto correct behavior is odd.",
+        "It asks me despite me checking the auto correct.",
+    ] {
+        assert_eq!(checker.check(right), []);
+    }
+}
+
+#[test]
 fn older_settings_get_the_new_ones_and_words_can_go() {
     let folder = std::env::temp_dir().join(format!("oopskey-words-{}", std::process::id()));
     let store = Store::new(&folder);

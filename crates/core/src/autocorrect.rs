@@ -94,12 +94,14 @@ impl AutoCorrect {
         self.refused.extend(refused.map(|correction| correction.wrong.to_lowercase()));
     }
 
-    /// The next thing to correct, with the caret at `caret`.
-    pub fn next(&self, checker: &mut Checker, caret: usize) -> Option<Correction> {
+    /// The next thing to correct, with the caret at `caret`. `rests` says that nothing was typed for a
+    /// while. Then a mark behind a word finishes it too, as the last one of a message.
+    pub fn next(&self, checker: &mut Checker, caret: usize, rests: bool) -> Option<Correction> {
         let before = self.text.get(..caret)?;
         let line = before.iter().rposition(|c| matches!(c, '\n' | '\r')).map_or(0, |at| at + 1);
         // The word at the caret is not finished, and "recieve." may become a file name.
-        let finished = before.iter().rposition(|c| c.is_whitespace())?;
+        let is_end = |c: &char| c.is_whitespace() || rests && matches!(c, '.' | '!' | '?' | '…');
+        let finished = before.iter().rposition(is_end)?;
         if finished < line || !(self.typed.start < finished && caret <= self.typed.end) {
             return None;
         }

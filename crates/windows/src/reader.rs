@@ -15,10 +15,13 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::{BSTR, Interface, Result};
 
+use crate::keys::OWN;
 use crate::system;
 
 /// Longest stretch of text checked at once, in UTF-16 units. Visible text is far shorter.
 const MAX_TEXT: i32 = 20_000;
+/// Text behind a mistake is typed again along with it, if it is no longer than this.
+const MOST_RETYPED: usize = 40;
 
 pub type Range = IUIAutomationTextRange;
 
@@ -216,8 +219,43 @@ impl Field {
         class.is_ok_and(|class| string(class).to_lowercase().contains("richedit"))
     }
 
-    /// Corrects what was typed just before the caret, and puts the caret back.
-    pub fn correct(&self, correction: &Correction) -> bool {
+    /// Corrects what was typed just before the caret, and puts the caret back. `is_quiet` says whether
+    /// still nothing else was typed.
+    pub fn correct(&self, correction: &Correction, is_quiet: impl Fn() -> bool) -> bool {
+        if correction.behind <= MOST_RETYPED {
+            self.retype(correction, is_quiet)
+        } else {
+            is_quiet() && self.replace(correction)
+        }
+    }
+
+    /// Selects from the caret back to the mistake and types all of that again. Windows lets no other
+    /// key in between, so somebody who types on doesn't notice.
+    fn retype(&self, correction: &Correction, is_quiet: impl Fn() -> bool) -> bool {
+        let length = correction.wrong.chars().count() + correction.behind;
+        let behind = self.text.chars().skip(correction.start + length - correction.behind);
+        // Web pages turn a space into this one where they need it.
+        let behind = behind.take(correction.behind).map(|c| if c == '\u{a0}' { ' ' } else { c });
+        let right = format!("{}{}", correction.right, behind.collect::<String>());
+        system::end_undo_step();
+        // Rich text boxes ignore arrow keys that come this fast, but can be told what to change.
+        if self.is_rich_text() {
+            return system::replace_before_caret(length, &right, is_quiet);
+        }
+        let mut keys = vec![key(VK_SHIFT, 0, KEYBD_EVENT_FLAGS(0))];
+        keys.extend((0..length).flat_map(|_| press(VK_LEFT)));
+        keys.push(key(VK_SHIFT, 0, KEYEVENTF_KEYUP));
+        keys.extend(typed(&right));
+        // Everything that takes time is done, so the next key can hardly come before these.
+        if !is_quiet() {
+            return false;
+        }
+        let sent = unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+        sent == keys.len() as u32
+    }
+
+    /// Selects only the mistake, which takes a moment, and then moves the caret back.
+    fn replace(&self, correction: &Correction) -> bool {
         let Access::Ranges { pattern, .. } = &self.access else {
             return false;
         };
@@ -267,7 +305,7 @@ unsafe fn accepts_typing(element: &IUIAutomationElement, document: &Range) -> bo
     }
 }
 
-/// One range from the first visible paragraph to the last visible text.
+/// One range from the first visible paragraph to the last one.
 unsafe fn visible_range(pattern: &IUIAutomationTextPattern) -> Option<Range> {
     let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
     unsafe {
@@ -284,6 +322,13 @@ unsafe fn visible_range(pattern: &IUIAutomationTextPattern) -> Option<Range> {
             && paragraph.CompareEndpoints(start, &whole, start).is_ok_and(|d| d < 0)
         {
             let _ = whole.MoveEndpointByRange(start, &paragraph, start);
+        }
+        // The same at the end. Rich text boxes also leave out the line that was just begun.
+        if let Ok(paragraph) = last.Clone()
+            && paragraph.ExpandToEnclosingUnit(TextUnit_Paragraph).is_ok()
+            && paragraph.CompareEndpoints(end, &whole, end).is_ok_and(|d| d > 0)
+        {
+            let _ = whole.MoveEndpointByRange(end, &paragraph, end);
         }
         Some(whole)
     }
@@ -456,7 +501,7 @@ fn key(vk: VIRTUAL_KEY, unit: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
-            ki: KEYBDINPUT { wVk: vk, wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+            ki: KEYBDINPUT { wVk: vk, wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: OWN },
         },
     }
 }

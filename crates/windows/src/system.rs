@@ -11,6 +11,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -65,25 +66,50 @@ pub fn holds_modifier() -> bool {
         .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
 }
 
-/// Makes "undo" stop here. Rich text boxes, such as the one in Notepad, would take back everything
-/// that was typed before along with the correction. Other fields do this by themselves.
-pub fn end_undo_step() {
-    const EM_STOPGROUPTYPING: u32 = WM_USER + 88;
+/// The rich text box that has the focus, such as the one in Notepad.
+fn rich_text_box() -> Option<HWND> {
     unsafe {
         let size = size_of::<GUITHREADINFO>() as u32;
         let mut info = GUITHREADINFO { cbSize: size, ..Default::default() };
-        if GetGUIThreadInfo(0, &mut info).is_err() {
-            return;
-        }
+        GetGUIThreadInfo(0, &mut info).ok()?;
         let mut name = [0u16; 64];
         let length = GetClassNameW(info.hwndFocus, &mut name) as usize;
-        if String::from_utf16_lossy(&name[..length]).to_lowercase().contains("richedit") {
-            let (none, wait) = ((WPARAM(0), LPARAM(0)), 200);
-            let window = info.hwndFocus;
-            let flags = SMTO_ABORTIFHUNG;
-            SendMessageTimeoutW(window, EM_STOPGROUPTYPING, none.0, none.1, flags, wait, None);
-        }
+        let name = String::from_utf16_lossy(&name[..length]).to_lowercase();
+        name.contains("richedit").then_some(info.hwndFocus)
     }
+}
+
+/// Sends a message without numbers that point somewhere. `None` if the program doesn't answer.
+fn ask(window: HWND, message: u32, w: usize, l: isize) -> Option<usize> {
+    let (w, l, mut answer) = (WPARAM(w), LPARAM(l), 0);
+    let result = unsafe {
+        SendMessageTimeoutW(window, message, w, l, SMTO_ABORTIFHUNG, 200, Some(&mut answer))
+    };
+    (result.0 != 0).then_some(answer)
+}
+
+/// Makes "undo" stop here. Rich text boxes would take back everything that was typed before along
+/// with the correction. Other fields do this by themselves.
+pub fn end_undo_step() {
+    const EM_STOPGROUPTYPING: u32 = WM_USER + 88;
+    if let Some(window) = rich_text_box() {
+        ask(window, EM_STOPGROUPTYPING, 0, 0);
+    }
+}
+
+/// Puts `text` in place of this many characters before the caret of a rich text box. Keys that wait
+/// in its queue come after that. `is_quiet` is asked at the last moment.
+pub fn replace_before_caret(count: usize, text: &str, is_quiet: impl Fn() -> bool) -> bool {
+    let Some(window) = rich_text_box() else { return false };
+    let text = HSTRING::from(text);
+    // The start and the end, or all ones if the text is too long for that.
+    let Some(both) = ask(window, EM_GETSEL, 0, 0) else { return false };
+    let (start, end) = (both & 0xFFFF, both >> 16 & 0xFFFF);
+    if start != end || end == 0xFFFF || count > end || !is_quiet() {
+        return false;
+    }
+    ask(window, EM_SETSEL, end - count, end as isize).is_some()
+        && ask(window, EM_REPLACESEL, 1, text.as_ptr() as isize).is_some()
 }
 
 /// The keyboard of the window in front. Any German one has Y and Z swapped, others mostly don't.

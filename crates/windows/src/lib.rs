@@ -7,6 +7,7 @@ mod built_in;
 mod canvas;
 mod dialog;
 mod draw;
+mod keys;
 mod menu;
 mod overlay;
 mod popup;
