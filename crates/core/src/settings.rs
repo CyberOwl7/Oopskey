@@ -4,6 +4,17 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Whether the app's windows are dark or light.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    /// As Windows is set.
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default = "yes")]
@@ -22,10 +33,19 @@ pub struct Settings {
     /// Program file names that Oopskey leaves alone.
     #[serde(default = "default_excluded")]
     pub excluded_apps: Vec<String>,
+    #[serde(default)]
+    pub theme: Look,
+    /// Opens the mistake nearest the caret, as `Shortcut` reads it. Empty for none.
+    #[serde(default = "default_shortcut")]
+    pub shortcut: String,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn default_shortcut() -> String {
+    "Ctrl+Alt+O".to_owned()
 }
 
 fn default_excluded() -> Vec<String> {
@@ -59,6 +79,8 @@ impl Default for Settings {
             auto_correct: false,
             pause_in_games: true,
             excluded_apps: default_excluded(),
+            theme: Look::default(),
+            shortcut: default_shortcut(),
         }
     }
 }
@@ -127,12 +149,24 @@ impl Store {
         add_line(&self.dictionary_path(), word)
     }
 
+    pub fn remove_word(&self, word: &str) -> io::Result<()> {
+        remove_line(&self.dictionary_path(), word)
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     pub fn ignored(&self) -> Vec<String> {
         lines(&self.ignored_path())
     }
 
     pub fn ignore(&self, key: &str) -> io::Result<()> {
         add_line(&self.ignored_path(), key)
+    }
+
+    pub fn stop_ignoring(&self, key: &str) -> io::Result<()> {
+        remove_line(&self.ignored_path(), key)
     }
 }
 
@@ -154,6 +188,12 @@ fn add_line(path: &Path, line: &str) -> io::Result<()> {
     }
     all.push(line.trim().to_owned());
     write_whole(path, &(all.join("\n") + "\n"))
+}
+
+fn remove_line(path: &Path, line: &str) -> io::Result<()> {
+    let text: String =
+        lines(path).iter().filter(|l| *l != line).map(|l| format!("{l}\n")).collect();
+    write_whole(path, &text)
 }
 
 /// Writes beside the target and renames, so a crash can't leave half a file.

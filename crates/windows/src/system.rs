@@ -4,21 +4,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use oopskey_core::Layout;
-use windows::Win32::Foundation::{CloseHandle, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayout, GetLastInputInfo, LASTINPUTINFO, VK_CONTROL, VK_LBUTTON,
-    VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GUITHREADINFO, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
-    SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_USER,
-};
-use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, PCSTR, PCWSTR, PWSTR, w};
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_NAME: PCWSTR = w!("Oopskey");
@@ -31,6 +27,12 @@ pub fn foreground() -> Option<(isize, u32)> {
         GetWindowThreadProcessId(window, Some(&mut process));
         (process != 0).then_some((window.0 as isize, process))
     }
+}
+
+/// Whether a window is a menu or the like, rather than one to work in.
+pub fn is_tool_window(window: isize) -> bool {
+    let style = unsafe { GetWindowLongPtrW(HWND(window as *mut _), GWL_EXSTYLE) };
+    style as u32 & WS_EX_TOOLWINDOW.0 != 0
 }
 
 /// The program file name of a process, such as "notepad.exe".
@@ -109,6 +111,16 @@ pub fn scale_at(point: POINT) -> f32 {
     x as f32 / 96.0
 }
 
+/// Display scale of a window.
+pub fn window_scale(window: HWND) -> f32 {
+    unsafe { GetDpiForWindow(window) }.max(96) as f32 / 96.0
+}
+
+/// Whether a key was held when the current message was sent.
+pub fn is_held(key: VIRTUAL_KEY) -> bool {
+    unsafe { GetKeyState(key.0 as i32) < 0 }
+}
+
 /// The part of the screen at a point that the taskbar leaves free.
 pub fn work_area(point: POINT) -> RECT {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -119,22 +131,102 @@ pub fn work_area(point: POINT) -> RECT {
     info.rcWork
 }
 
-pub fn uses_dark_theme() -> bool {
-    let mut light = 1u32;
-    let mut size = size_of::<u32>() as u32;
-    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+/// Whether Windows is set to dark, for its own parts or for apps. People can set the two apart, and
+/// a white window is worse in a dark place than a dark one in a light place.
+pub fn is_dark() -> bool {
+    let is_light = |name| {
+        let (mut light, mut size) = (1u32, size_of::<u32>() as u32);
+        let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let data = Some(&raw mut light as *mut _);
+        unsafe {
+            let kind = RRF_RT_REG_DWORD;
+            let _ = RegGetValueW(HKEY_CURRENT_USER, key, name, kind, None, data, Some(&mut size));
+        }
+        light != 0
+    };
+    !(is_light(w!("SystemUsesLightTheme")) && is_light(w!("AppsUseLightTheme")))
+}
+
+/// The accent color of Windows, as red, green and blue.
+pub fn accent_color() -> Option<u32> {
+    let (mut color, mut opaque) = (0, BOOL(0));
+    unsafe { DwmGetColorizationColor(&mut color, &mut opaque) }.ok()?;
+    Some(color & 0xFF_FFFF)
+}
+
+/// Makes the menus that Windows itself shows, such as the one of a title bar, dark or light.
+pub fn color_windows_menus(dark: bool) {
     unsafe {
-        let _ = RegGetValueW(
-            HKEY_CURRENT_USER,
-            key,
-            w!("AppsUseLightTheme"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some(&mut light as *mut u32 as *mut _),
-            Some(&mut size),
-        );
+        let Ok(library) = LoadLibraryW(w!("uxtheme.dll")) else {
+            return;
+        };
+        // SetPreferredAppMode and FlushMenuThemes have only numbers. Explorer uses them too.
+        let number = |n: usize| GetProcAddress(library, PCSTR(n as *const u8));
+        if let (Some(set_mode), Some(flush)) = (number(135), number(136)) {
+            let set_mode: extern "system" fn(i32) -> i32 = std::mem::transmute(set_mode);
+            let flush: extern "system" fn() = std::mem::transmute(flush);
+            set_mode(if dark { 2 } else { 3 });
+            flush();
+        }
     }
-    light == 0
+}
+
+/// Asks for WM_MOUSELEAVE, once.
+pub fn tell_when_mouse_leaves(window: HWND) {
+    let mut track = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: window,
+        dwHoverTime: 0,
+    };
+    unsafe {
+        let _ = TrackMouseEvent(&mut track);
+    }
+}
+
+/// The programs that have a window open, without Oopskey, in alphabetical order.
+pub fn running_programs() -> Vec<String> {
+    unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
+        unsafe {
+            let is_tool = is_tool_window(window.0 as isize);
+            if IsWindowVisible(window).as_bool() && !is_tool && GetWindowTextLengthW(window) > 0 {
+                let mut process = 0;
+                GetWindowThreadProcessId(window, Some(&mut process));
+                if process != std::process::id() {
+                    (*(list.0 as *mut Vec<u32>)).push(process);
+                }
+            }
+            true.into()
+        }
+    }
+    let mut processes: Vec<u32> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&raw mut processes as isize));
+    }
+    processes.sort_unstable();
+    processes.dedup();
+    let mut names: Vec<String> =
+        processes.into_iter().filter_map(program_name).map(|n| n.to_lowercase()).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// What a key with Ctrl and Alt types on this keyboard. On many, those two together are AltGr.
+pub fn typed_with_altgr(key: u32) -> Option<String> {
+    let mut keys = [0u8; 256];
+    for held in [VK_CONTROL, VK_MENU, VK_LCONTROL, VK_RMENU] {
+        keys[held.0 as usize] = 0x80;
+    }
+    let mut typed = [0u16; 8];
+    let count = unsafe {
+        let layout = GetKeyboardLayout(0);
+        let scan = MapVirtualKeyExW(key, MAPVK_VK_TO_VSC, Some(layout));
+        // 4: leave the keyboard's own state alone.
+        ToUnicodeEx(key, scan, &keys, &mut typed, 4, Some(layout))
+    };
+    let text = String::from_utf16_lossy(&typed[..count.max(0) as usize]);
+    (!text.is_empty() && !text.contains(char::is_control)).then_some(text)
 }
 
 pub fn starts_with_windows() -> bool {
