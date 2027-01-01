@@ -26,6 +26,8 @@ const TYPING_TICK: Duration = Duration::from_millis(30);
 const BREATH: Duration = Duration::from_millis(30);
 /// This long after the last key, every field shows what was typed.
 const LONG_BREATH: Duration = Duration::from_millis(350);
+/// Text that changes this long after the last key was not typed with one.
+const LATE: Duration = Duration::from_millis(1000);
 /// After this long without a change, a mark behind a word finishes the sentence.
 const REST: Duration = Duration::from_millis(600);
 /// This many corrections in a row may go wrong before a window gets no more.
@@ -82,6 +84,8 @@ pub struct Watcher {
     /// The last correction and when it was made, until the field shows it.
     expected: Option<(Made, Instant)>,
     keys: Option<Keys>,
+    /// Whether text appears without keys, as from a screen keyboard or dictation.
+    types_without_keys: bool,
     /// What was pressed before the field was last looked at.
     pressed: Option<Pressed>,
     /// What was pressed when a field surely showed everything, and where the caret was then.
@@ -123,6 +127,7 @@ impl Watcher {
             auto: AutoCorrect::default(),
             expected: None,
             keys: None,
+            types_without_keys: false,
             pressed: None,
             settled: None,
             failures: 0,
@@ -199,7 +204,11 @@ impl Watcher {
         if self.settings.auto_correct && self.keys.is_none() {
             self.keys = Keys::watch();
         }
-        self.pressed = self.keys.as_ref().map(Keys::pressed);
+        let pressed = self.keys.as_ref().map(Keys::pressed);
+        if pressed != self.pressed {
+            self.types_without_keys = false;
+        }
+        self.pressed = pressed;
         let Some(field) = self.reader.focused() else {
             return self.clear();
         };
@@ -215,6 +224,9 @@ impl Watcher {
         if !same_text {
             if same_field {
                 self.text_changed = Instant::now();
+                let is_own = self.expected.is_some();
+                let has_key = self.keys.as_ref().is_some_and(|k| k.since_last() < LATE);
+                self.types_without_keys |= !is_own && !has_key;
             }
             let issues = self.checker.check(&field.text);
             self.found = issues
@@ -310,9 +322,11 @@ impl Watcher {
 
     fn no_key_since_look(&self, pause: Duration) -> bool {
         match &self.keys {
-            Some(keys) => Some(keys.pressed()) == self.pressed && keys.since_last() >= pause,
+            Some(keys) if !self.types_without_keys => {
+                Some(keys.pressed()) == self.pressed && keys.since_last() >= pause
+            }
             // Without a count, only a pause says that.
-            None => system::since_last_input() >= LONG_BREATH,
+            _ => system::since_last_input() >= LONG_BREATH,
         }
     }
 

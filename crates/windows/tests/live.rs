@@ -347,7 +347,20 @@ fn type_in(text: &str) {
 
 /// Waits between the keys for these milliseconds, in turn.
 fn type_with_gaps(text: &str, gaps: &[u64]) {
-    let mut gaps = gaps.iter().cycle();
+    for (letter, gap) in text.encode_utf16().zip(gaps.iter().cycle()) {
+        let found = unsafe { VkKeyScanW(letter) };
+        let key = VIRTUAL_KEY(found as u16 & 0xFF);
+        match found >> 8 {
+            0 => tap(key),
+            1 => press(&[VK_SHIFT, key]),
+            _ => panic!("no key for {letter}"),
+        }
+        std::thread::sleep(Duration::from_millis(*gap));
+    }
+}
+
+/// Puts in characters without keys, like a screen keyboard.
+fn type_without_keys(text: &str) {
     for unit in text.encode_utf16() {
         let event = |flags| INPUT {
             r#type: INPUT_KEYBOARD,
@@ -361,7 +374,7 @@ fn type_with_gaps(text: &str, gaps: &[u64]) {
         };
         let events = [event(KEYBD_EVENT_FLAGS(0)), event(KEYEVENTF_KEYUP)];
         unsafe { SendInput(&events, size_of::<INPUT>() as i32) };
-        std::thread::sleep(Duration::from_millis(*gaps.next().unwrap()));
+        std::thread::sleep(Duration::from_millis(40));
     }
 }
 
@@ -569,6 +582,13 @@ fn corrects_while_typing_goes_on() {
         }
         assert_eq!(seen.last().unwrap(), WANTED, "in {name} after {seen:#?}");
     };
+    {
+        let host = Host::new(w!("EDIT"), multiline(), "");
+        std::thread::sleep(Duration::from_millis(4000));
+        type_without_keys("I recieved it and thought that it is wierd to me ");
+        std::thread::sleep(Duration::from_millis(3000));
+        assert_eq!(plain(&host.text()), "I received it and thought that it is weird to me");
+    }
     for (name, class) in [("EDIT", w!("EDIT")), ("RichEdit", w!("RICHEDIT50W"))] {
         let host = Host::new(class, multiline(), "");
         try_it(name);
