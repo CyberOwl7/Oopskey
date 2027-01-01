@@ -205,14 +205,15 @@ impl Field {
         }
     }
 
-    /// Whether text can be corrected here while it is typed. An address bar completes what is
-    /// typed, and what is in it is hardly ever a sentence.
+    /// Whether text can be corrected here while it is typed. An address bar completes what is typed,
+    /// so there it has to be a search with several words.
     pub fn is_for_prose(&self) -> bool {
         let name = |name: Result<BSTR>| name.map(string).unwrap_or_default().to_lowercase();
         let (class, id) = unsafe {
             (name(self.element.CurrentClassName()), name(self.element.CurrentAutomationId()))
         };
-        self.knows_positions() && !class.contains("omnibox") && !id.contains("urlbar")
+        let is_address_bar = class.contains("omnibox") || id.contains("urlbar");
+        self.knows_positions() && (!is_address_bar || is_search(&self.text))
     }
 
     fn is_rich_text(&self) -> bool {
@@ -527,5 +528,30 @@ fn key(vk: VIRTUAL_KEY, unit: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT { wVk: vk, wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: OWN },
         },
+    }
+}
+
+/// Whether this is what somebody looks for, and not an address or a command of the browser.
+fn is_search(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let is_plain = |word: &str| !word.contains(['.', ':', '/', '\\', '@']);
+    words.next().is_some_and(is_plain)
+        && (words.next().is_some() || text.ends_with([' ', '\u{a0}']))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_search;
+
+    #[test]
+    fn tells_searches_from_addresses() {
+        for text in ["helo my friend.", "recieved ", "how to fix example.com"] {
+            assert!(is_search(text), "{text}");
+        }
+        for text in
+            ["", "recieved", "example.com", "example.com teh", "file:///C:/teh page", "@tabs teh "]
+        {
+            assert!(!is_search(text), "{text}");
+        }
     }
 }

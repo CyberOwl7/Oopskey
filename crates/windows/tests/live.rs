@@ -188,7 +188,12 @@ struct Browser {
 }
 
 impl Browser {
+    /// Opens the page in a window without an address bar.
     fn open(name: &str, body: &str) -> Self {
+        Self::open_as("--app=", name, body)
+    }
+
+    fn open_as(kind: &str, name: &str, body: &str) -> Self {
         let profile = std::env::temp_dir().join(format!("oopskey-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&profile).unwrap();
         let page = profile.join("page.html");
@@ -206,7 +211,7 @@ impl Browser {
             .find(|p| p.exists())
             .expect("Edge is not installed");
         let process = Command::new(edge)
-            .arg(format!("--app=file:///{}", page.display().to_string().replace('\\', "/")))
+            .arg(format!("{kind}file:///{}", page.display().to_string().replace('\\', "/")))
             .arg(format!("--user-data-dir={}", profile.join("profile").display()))
             .args(["--no-first-run", "--disable-sync", "--window-size=800,480"])
             .args(["--window-position=80,80", "--disable-features=msEdgeSidebarV2"])
@@ -713,4 +718,24 @@ fn corrects_without_a_pause() {
     let _browser = Browser::open("fast", "<textarea id=t spellcheck=false></textarea>");
     wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
     try_it("textarea");
+}
+
+/// People search from the address bar, in words and sentences. Addresses stay as they are.
+#[test]
+fn corrects_searches_in_the_address_bar() {
+    let _app = run_app("address", r#"{"auto_correct":true}"#);
+    let _browser = Browser::open_as("", "address", "<textarea id=t>A package.</textarea>");
+    let reader = Reader::new().unwrap();
+    wait_for("the browser", || package_field(&reader));
+    for (typed, wanted) in [
+        ("how I recieved my frist letter ", "how I received my first letter"),
+        ("example.com/recieved teh ", "example.com/recieved teh"),
+    ] {
+        press(&[VK_CONTROL, VIRTUAL_KEY(b'L' as u16)]);
+        std::thread::sleep(Duration::from_millis(1000));
+        type_with_gaps(typed, &[90, 60, 120]);
+        std::thread::sleep(Duration::from_millis(1500));
+        let text = reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+        assert_eq!(text, wanted);
+    }
 }
