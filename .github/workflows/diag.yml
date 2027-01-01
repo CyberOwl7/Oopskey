@@ -16,6 +16,7 @@ jobs:
           key: diag-${{ hashFiles('Cargo.lock') }}
           restore-keys: test-
       - run: npm i --prefix ${{ runner.temp }}/el electron@45
+      - run: node ${{ runner.temp }}/el/node_modules/electron/install.js; ls ${{ runner.temp }}/el/node_modules/electron, ${{ runner.temp }}/el/node_modules/electron/dist | select -first 30
       - run: cargo test --release -p oopskey --test live diag -- --test-threads=1 --nocapture
         shell: pwsh
         env: { ELECTRON: "${{ runner.temp }}/el/node_modules/electron/dist/electron.exe" }
