@@ -287,7 +287,7 @@ impl Watcher {
                 && !now.has_selection
                 && self.reader.is_same_field(&now, field)
         };
-        if self.reader.focused().is_some_and(is_same) && is_pause() && field.correct(&correction) {
+        if self.reader.focused().is_some_and(is_same) && field.correct(&correction, is_pause) {
             if let Some((_, place)) = &mut self.settled {
                 let (new, old) =
                     (correction.right.chars().count(), correction.wrong.chars().count());

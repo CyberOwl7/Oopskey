@@ -219,35 +219,41 @@ impl Field {
         class.is_ok_and(|class| string(class).to_lowercase().contains("richedit"))
     }
 
-    /// Corrects what was typed just before the caret, and puts the caret back.
-    pub fn correct(&self, correction: &Correction) -> bool {
+    /// Corrects what was typed just before the caret, and puts the caret back. `is_quiet` says whether
+    /// still nothing else was typed.
+    pub fn correct(&self, correction: &Correction, is_quiet: impl Fn() -> bool) -> bool {
         if correction.behind <= MOST_RETYPED {
-            self.retype(correction)
+            self.retype(correction, is_quiet)
         } else {
-            self.replace(correction)
+            is_quiet() && self.replace(correction)
         }
     }
 
     /// Selects from the caret back to the mistake and types all of that again. Windows lets no other
     /// key in between, so somebody who types on doesn't notice.
-    fn retype(&self, correction: &Correction) -> bool {
-        let caret = correction.start + correction.wrong.chars().count() + correction.behind;
-        let behind = self.text.chars().skip(caret - correction.behind).take(correction.behind);
+    fn retype(&self, correction: &Correction, is_quiet: impl Fn() -> bool) -> bool {
+        let length = correction.wrong.chars().count() + correction.behind;
+        let behind = self.text.chars().skip(correction.start + length - correction.behind);
         // Web pages turn a space into this one where they need it.
-        let behind: String = behind.map(|c| if c == '\u{a0}' { ' ' } else { c }).collect();
+        let behind = behind.take(correction.behind).map(|c| if c == '\u{a0}' { ' ' } else { c });
+        let right = format!("{}{}", correction.right, behind.collect::<String>());
+        // Rich text boxes ignore a Shift key that is not really held, but can be told what to select.
+        let is_rich_text = self.is_rich_text();
         let mut keys = Vec::new();
-        system::end_undo_step();
-        if self.is_rich_text() {
-            // These ignore a Shift key that is not really held, but can be told what to select.
-            if !system::select_before_caret(caret - correction.start) {
-                return self.replace(correction);
-            }
-        } else {
+        if !is_rich_text {
             keys.push(key(VK_SHIFT, 0, KEYBD_EVENT_FLAGS(0)));
-            keys.extend((correction.start..caret).flat_map(|_| press(VK_LEFT)));
+            keys.extend((0..length).flat_map(|_| press(VK_LEFT)));
             keys.push(key(VK_SHIFT, 0, KEYEVENTF_KEYUP));
         }
-        keys.extend(typed(&format!("{}{behind}", correction.right)));
+        keys.extend(typed(&right));
+        system::end_undo_step();
+        // Everything that takes time is done, so the next key can hardly come before these.
+        if !is_quiet() {
+            return false;
+        }
+        if is_rich_text && !system::select_before_caret(length) {
+            return self.replace(correction);
+        }
         let sent = unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
         sent == keys.len() as u32
     }
