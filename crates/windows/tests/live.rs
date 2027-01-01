@@ -558,12 +558,24 @@ fn corrects_while_typing_goes_on() {
         // Everything but the end is right by now.
         let early = text();
         assert!(early.starts_with(&WANTED[..60]), "{early:?} while typing in {name}");
-        std::thread::sleep(Duration::from_millis(3000));
-        assert_eq!(text(), WANTED, "in {name}");
+        let mut seen = vec![early];
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            let now = text();
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        eprintln!("SEEN {name} {seen:#?}");
+        assert_eq!(seen.last().unwrap(), WANTED, "in {name} after {seen:#?}");
     };
     for (name, class) in [("EDIT", w!("EDIT")), ("RichEdit", w!("RICHEDIT50W"))] {
-        let _host = Host::new(class, multiline(), "");
-        try_it(name);
+        let host = Host::new(class, multiline(), "");
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_it(name)));
+        eprintln!("HOST {:?}", host.text());
+        assert!(r.is_ok());
+        assert_eq!(host.text(), WANTED);
     }
     let script = include_str!("assets/prosemirror.js");
     let body = format!(
