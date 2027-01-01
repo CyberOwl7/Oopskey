@@ -15,6 +15,7 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::{BSTR, Interface, Result};
 
+use crate::hold::Hold;
 use crate::keys::OWN;
 use crate::system;
 
@@ -204,14 +205,15 @@ impl Field {
         }
     }
 
-    /// Whether text can be corrected here while it is typed. An address bar completes what is
-    /// typed, and what is in it is hardly ever a sentence.
+    /// Whether text can be corrected here while it is typed. An address bar completes what is typed,
+    /// so there it has to be a search with several words.
     pub fn is_for_prose(&self) -> bool {
         let name = |name: Result<BSTR>| name.map(string).unwrap_or_default().to_lowercase();
         let (class, id) = unsafe {
             (name(self.element.CurrentClassName()), name(self.element.CurrentAutomationId()))
         };
-        self.knows_positions() && !class.contains("omnibox") && !id.contains("urlbar")
+        let is_address_bar = class.contains("omnibox") || id.contains("urlbar");
+        self.knows_positions() && (!is_address_bar || is_search(&self.text))
     }
 
     fn is_rich_text(&self) -> bool {
@@ -229,14 +231,15 @@ impl Field {
         }
     }
 
-    /// Selects from the caret back to the mistake and types all of that again. Windows lets no other
-    /// key in between, so somebody who types on doesn't notice.
+    /// Selects from the caret back to the first wrong letter and types all of that again. The fewer
+    /// letters that are, the less there is to see of it.
     fn retype(&self, correction: &Correction, is_quiet: impl Fn() -> bool) -> bool {
-        let length = correction.wrong.chars().count() + correction.behind;
-        let behind = self.text.chars().skip(correction.start + length - correction.behind);
+        let (wrong, kept) = (correction.wrong.chars().count(), correction.kept());
+        let length = wrong - kept + correction.behind;
+        let behind = self.text.chars().skip(correction.start + wrong);
         // Web pages turn a space into this one where they need it.
         let behind = behind.take(correction.behind).map(|c| if c == '\u{a0}' { ' ' } else { c });
-        let right = format!("{}{}", correction.right, behind.collect::<String>());
+        let right: String = correction.right.chars().skip(kept).chain(behind).collect();
         system::end_undo_step();
         // Rich text boxes ignore arrow keys that come this fast, but can be told what to change.
         if self.is_rich_text() {
@@ -252,6 +255,42 @@ impl Field {
         }
         let sent = unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
         sent == keys.len() as u32
+    }
+
+    /// What was replaced stays selected when it is taken back, and the next key would overwrite it.
+    /// This puts the caret back to where it was before the `correction`. Does nothing unless exactly
+    /// what was replaced is selected.
+    pub fn deselect(&self, correction: &Correction, is_quiet: impl Fn() -> bool) -> bool {
+        let Access::Ranges { pattern, .. } = &self.access else { return false };
+        let plain = |text: &str| text.replace('\u{a0}', " ");
+        let selected = unsafe {
+            pattern
+                .GetSelection()
+                .and_then(|ranges| ranges.GetElement(0))
+                .and_then(|range| range.GetText(MAX_TEXT))
+        };
+        let Ok(selected) = selected.map(|selected| plain(&string(selected))) else { return false };
+        let length = correction.wrong.chars().count() + correction.behind;
+        let kept = correction.kept();
+        let text = self.text.chars().skip(correction.start + kept).take(length - kept);
+        let text: String = text.collect();
+        // Far behind the caret, only the mistake itself was replaced.
+        let steps = if selected.is_empty() {
+            return false;
+        } else if selected == plain(&text) {
+            0
+        } else if selected == plain(&correction.wrong) {
+            correction.behind
+        } else {
+            return false;
+        };
+        let _hold = Hold::start();
+        if self.is_rich_text() && steps == 0 {
+            return is_quiet() && system::end_selection();
+        }
+        // The first one only goes to the end of the selection.
+        let keys: Vec<INPUT> = (0..=steps).flat_map(|_| press(VK_RIGHT)).collect();
+        is_quiet() && unsafe { SendInput(&keys, size_of::<INPUT>() as i32) } == keys.len() as u32
     }
 
     /// Selects only the mistake, which takes a moment, and then moves the caret back.
@@ -503,5 +542,30 @@ fn key(vk: VIRTUAL_KEY, unit: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT { wVk: vk, wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: OWN },
         },
+    }
+}
+
+/// Whether this is what somebody looks for, and not an address or a command of the browser.
+fn is_search(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let is_plain = |word: &str| !word.contains(['.', ':', '/', '\\', '@']);
+    words.next().is_some_and(is_plain)
+        && (words.next().is_some() || text.ends_with([' ', '\u{a0}']))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_search;
+
+    #[test]
+    fn tells_searches_from_addresses() {
+        for text in ["helo my friend.", "recieved ", "how to fix example.com"] {
+            assert!(is_search(text), "{text}");
+        }
+        for text in
+            ["", "recieved", "example.com", "example.com teh", "file:///C:/teh page", "@tabs teh "]
+        {
+            assert!(!is_search(text), "{text}");
+        }
     }
 }

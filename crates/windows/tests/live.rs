@@ -11,6 +11,7 @@ use oopskey::reader::{Field, Reader};
 use oopskey_core::{Checker, Layout, Settings};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
@@ -136,7 +137,8 @@ fn fix_all(reader: &Reader) {
         });
         let issue = checker.check(&field.text).remove(0);
         let range = field.locate(&issue).expect("the word was not found in the field");
-        assert_ne!(field.rects(&range), [], "{issue:?} is not on screen");
+        // A browser may have the text of a new page before it shows it. The app looks again, too.
+        wait_for("the word on screen", || (!field.rects(&range).is_empty()).then_some(()));
         assert!(field.apply(&issue, Some(&range), &issue.fixes[0].replacement), "{issue:?}");
     }
 }
@@ -187,7 +189,12 @@ struct Browser {
 }
 
 impl Browser {
+    /// Opens the page in a window without an address bar.
     fn open(name: &str, body: &str) -> Self {
+        Self::open_as("--app=", name, body)
+    }
+
+    fn open_as(kind: &str, name: &str, body: &str) -> Self {
         let profile = std::env::temp_dir().join(format!("oopskey-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&profile).unwrap();
         let page = profile.join("page.html");
@@ -205,7 +212,7 @@ impl Browser {
             .find(|p| p.exists())
             .expect("Edge is not installed");
         let process = Command::new(edge)
-            .arg(format!("--app=file:///{}", page.display().to_string().replace('\\', "/")))
+            .arg(format!("{kind}file:///{}", page.display().to_string().replace('\\', "/")))
             .arg(format!("--user-data-dir={}", profile.join("profile").display()))
             .args(["--no-first-run", "--disable-sync", "--window-size=800,480"])
             .args(["--window-position=80,80", "--disable-features=msEdgeSidebarV2"])
@@ -321,6 +328,9 @@ fn the_app_underlines_suggests_and_fixes() {
         mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
         mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
     }
+    std::thread::sleep(Duration::from_millis(1000));
+    let (now, text) = (shown(w!("OopskeyPopup")), package_field(&reader).map(|field| field.text));
+    println!("clicked on the card at {card:?}, which is at {now:?} now, and the text is {text:?}");
     wait_for("the clicked fix", || package_field(&reader).filter(|f| !f.text.contains("recieved")));
     unsafe { SetCursorPos(5, 5).unwrap() };
 
@@ -416,6 +426,8 @@ fn type_with_corrections(name: &str, (wrong, right): (&str, &str), reader: &Read
 
     type_in(&format!("We {wrong} it "));
     becomes(&format!("I received it and could have sent it. We {right} it"));
+    // It was corrected right behind the word, so what was typed after that may go along with it.
+    let wrong = wrong.split(' ').next().unwrap();
     let mut steps = Vec::new();
     for _ in 0..12 {
         press(&[VK_CONTROL, VIRTUAL_KEY(b'Z' as u16)]);
@@ -428,6 +440,14 @@ fn type_with_corrections(name: &str, (wrong, right): (&str, &str), reader: &Read
     assert!(text().contains(wrong), "undoing in {name} led to {steps:?}");
     std::thread::sleep(Duration::from_millis(3000));
     assert!(text().contains(wrong), "{:?} after a while", text());
+    // The next key goes behind it and doesn't overwrite what came back.
+    let field = reader.focused().unwrap();
+    assert!(!field.has_selection, "something is still selected in {name}");
+    assert!(caret_is_at_end(), "the caret is at {:?} of {:?} in {name}", field.caret, field.text);
+    let before = text();
+    type_in("so");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(text().replace(' ', ""), format!("{before}so").replace(' ', ""), "in {name}");
 }
 
 #[test]
@@ -611,4 +631,168 @@ fn corrects_while_typing_goes_on() {
     type_in("I recieved it and ");
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(text(), "I received it and", "with a mouse that moves");
+}
+
+/// A keyboard hook like the ones of Beckon and AutoHotkey. Windows asks it about every single key, and
+/// while there is one, keys that are sent together don't stay together.
+struct KeyboardHook(u32);
+
+impl KeyboardHook {
+    fn install() -> Self {
+        unsafe extern "system" fn look_at(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+            std::thread::sleep(Duration::from_millis(2));
+            unsafe { CallNextHookEx(None, code, w, l) }
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(look_at), None, 0).unwrap();
+            sender.send(GetCurrentThreadId()).unwrap();
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {}
+            UnhookWindowsHookEx(hook).unwrap();
+        });
+        Self(receiver.recv().unwrap())
+    }
+}
+
+impl Drop for KeyboardHook {
+    fn drop(&mut self) {
+        let _ = unsafe { PostThreadMessageW(self.0, WM_QUIT, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// A key that is pressed while a correction is on its way must come after it, not into it.
+#[test]
+fn keeps_keys_in_order_beside_a_keyboard_hook() {
+    const SENTENCES: [(&str, &str); 4] = [
+        (
+            "I definately need it and we see beer soon. ",
+            "I definitely need it and we see beer soon.",
+        ),
+        ("We recieved teh book too. ", "We received the book too."),
+        ("It is wierd to me but good food. ", "It is weird to me but good food."),
+        ("They will come tommorow and agree soon. ", "They will come tomorrow and agree soon."),
+    ];
+    let _hook = KeyboardHook::install();
+    let _app = run_app("hook", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let try_it = |name: &str| {
+        std::thread::sleep(Duration::from_millis(4000));
+        let mut wanted = String::new();
+        for (wrong, right) in SENTENCES.iter().cycle().take(6) {
+            type_with_gaps(wrong, &[45, 35, 50, 40, 60]);
+            wanted = format!("{wanted} {right}").trim_start().to_owned();
+            std::thread::sleep(Duration::from_millis(2000));
+            let text = reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+            assert_eq!(text, wanted, "in {name}");
+        }
+    };
+    {
+        let _host = Host::new(w!("EDIT"), multiline(), "");
+        try_it("EDIT");
+    }
+    let _browser = Browser::open("hook", "<textarea id=t spellcheck=false></textarea>");
+    wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
+    try_it("textarea");
+}
+
+/// Fast typists leave no gap, and everybody presses Backspace now and then.
+#[test]
+fn corrects_without_a_pause() {
+    let _app = run_app("fast", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let text = || reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+    let try_it = |name: &str| {
+        std::thread::sleep(Duration::from_millis(4000));
+        for before in ["", "I received it and then we saw him again. "] {
+            type_in("I recievw");
+            tap(VK_BACK);
+            std::thread::sleep(Duration::from_millis(40));
+            type_in("ed it and then we saw him");
+            let early = text();
+            let wanted = format!("{before}I received it and then");
+            // A browser may not even show yet what was typed.
+            let is_late = name != "EDIT" && !early.contains("saw");
+            assert!(
+                is_late || early.starts_with(&wanted),
+                "{early:?} right after typing in {name}"
+            );
+            type_in(" again. ");
+            std::thread::sleep(Duration::from_millis(1500));
+            assert_eq!(text(), format!("{wanted} we saw him again."), "in {name}");
+        }
+    };
+    {
+        let _host = Host::new(w!("EDIT"), multiline(), "");
+        try_it("EDIT");
+    }
+    let _browser = Browser::open("fast", "<textarea id=t spellcheck=false></textarea>");
+    wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
+    try_it("textarea");
+}
+
+/// People search from the address bar, in words and sentences. Addresses stay as they are.
+#[test]
+fn corrects_searches_in_the_address_bar() {
+    let _app = run_app("address", r#"{"auto_correct":true}"#);
+    let _browser = Browser::open_as("", "address", "<textarea id=t>A package.</textarea>");
+    let reader = Reader::new().unwrap();
+    wait_for("the browser", || package_field(&reader));
+    for (typed, wanted) in [
+        ("how I recieved my seperate letter ", "how I received my separate letter"),
+        ("example.com/recieved teh ", "example.com/recieved teh"),
+    ] {
+        press(&[VK_CONTROL, VIRTUAL_KEY(b'L' as u16)]);
+        std::thread::sleep(Duration::from_millis(1000));
+        type_with_gaps(typed, &[90, 60, 120]);
+        std::thread::sleep(Duration::from_millis(1500));
+        let field = reader.focused().expect("the address bar has the focus");
+        let state = (field.caret, field.has_selection);
+        assert_eq!(plain(&field.text), wanted, "{:?} {state:?}", field.text);
+    }
+}
+
+/// Some mistakes only show once the sentence is finished, and the first words are far back by then.
+#[test]
+fn corrects_grammar_after_a_sentence() {
+    const SENTENCES: [(&str, &str); 3] = [
+        ("The dog are running. ", "The dog is running."),
+        (
+            "Ich glaube das er morgen mit seinen Eltern in die Stadt kommt. ",
+            "Ich glaube, dass er morgen mit seinen Eltern in die Stadt kommt.",
+        ),
+        // Without a space at the end, a short rest finishes it.
+        ("She drives very careful.", "She drives very carefully."),
+    ];
+    let _app = run_app("sentence", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let text = || reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+    let try_it = |name: &str| {
+        std::thread::sleep(Duration::from_millis(4000));
+        let mut wanted = String::new();
+        for (wrong, right) in SENTENCES {
+            type_with_gaps(wrong, &[130, 60, 170, 110, 90]);
+            wanted = format!("{wanted} {right}").trim_start().to_owned();
+            let start = Instant::now();
+            while text() != wanted && start.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert_eq!(text(), wanted, "in {name}");
+        }
+        // The caret is at the end again.
+        type_with_gaps(" Good", &[100]);
+        std::thread::sleep(Duration::from_millis(1000));
+        assert_eq!(text(), format!("{wanted} Good"), "in {name}");
+    };
+    for (name, class) in [("EDIT", w!("EDIT")), ("RichEdit", w!("RICHEDIT50W"))] {
+        let _host = Host::new(class, multiline(), "");
+        try_it(name);
+    }
+    for (name, tag) in [("area", "textarea"), ("div", "div contenteditable")] {
+        let close = tag.split(' ').next().unwrap();
+        let body = format!("<{tag} id=t spellcheck=false></{close}>");
+        let _browser = Browser::open(&format!("sentence-{name}"), &body);
+        wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
+        try_it(name);
+    }
 }

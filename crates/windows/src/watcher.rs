@@ -1,14 +1,14 @@
 //! The worker thread: follows the focused field, checks it and publishes what to mark.
 
-use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use oopskey_core::{AutoCorrect, Checker, Issue, Made, Settings, Store};
+use oopskey_core::{AutoCorrect, Checker, Correction, Issue, Made, Settings, Store};
 use windows::Win32::Foundation::RECT;
 
 use crate::beckon::{self, Answer};
+use crate::hold::Hold;
 use crate::keys::{Keys, Pressed};
 use crate::reader::{Field, Range, Reader};
 use crate::system;
@@ -22,17 +22,19 @@ const PAUSE: Duration = Duration::from_millis(1200);
 
 /// The same while somebody types and wants mistakes corrected.
 const TYPING_TICK: Duration = Duration::from_millis(30);
-/// Automatic corrections leave this much room after the last key. There is such a gap between most.
+/// How long keys may wait until the field shows what was typed before them. Nobody notices that.
+const CATCH_UP: Duration = Duration::from_millis(150);
+/// How much room corrections leave after the last key if keys can't be made to wait.
 const BREATH: Duration = Duration::from_millis(30);
 /// This long after the last key, every field shows what was typed.
 const LONG_BREATH: Duration = Duration::from_millis(350);
 /// Text that changes this long after the last key was not typed with one.
 const LATE: Duration = Duration::from_millis(1000);
 /// After this long without a change, a mark behind a word finishes the sentence.
-const REST: Duration = Duration::from_millis(600);
+const REST: Duration = Duration::from_millis(300);
 /// After this long, a field counts as a new one.
 const AWAY: Duration = Duration::from_secs(3);
-/// This many corrections in a row may go wrong before a window gets no more.
+/// This many corrections in a row may go wrong before a field gets no more.
 const MOST_FAILURES: usize = 3;
 /// How long an answer about the window in front counts. A game may go full screen later.
 const GAME_CHECK: Duration = Duration::from_secs(2);
@@ -87,12 +89,16 @@ pub struct Watcher {
     notify: Box<dyn Fn()>,
     field: Option<Field>,
     found: Vec<(Issue, Option<Range>)>,
+    /// Whether `found` belongs to the text that is in the field.
+    is_checked: bool,
     generation: u64,
     text_changed: Instant,
     last_look: Instant,
     auto: AutoCorrect,
     /// The last correction and when it was made, until the field shows it.
     expected: Option<(Made, Instant)>,
+    /// The correction that was taken back, until what came back is no longer selected.
+    returned: Option<(Correction, Instant)>,
     /// The window with the field that `auto` knows, and when it was last looked at.
     last: Option<(isize, Instant)>,
     keys: Option<Keys>,
@@ -104,8 +110,8 @@ pub struct Watcher {
     settled: Option<(Pressed, usize)>,
     /// How many corrections in a row went wrong.
     failures: usize,
-    /// Windows where corrections don't work. They get no more.
-    unsuited: HashSet<isize>,
+    /// Whether corrections don't work in this field. It gets no more.
+    is_unsuited: bool,
     window: isize,
     app: String,
     is_game: bool,
@@ -133,18 +139,20 @@ impl Watcher {
             notify,
             field: None,
             found: Vec::new(),
+            is_checked: false,
             generation: 0,
             text_changed: Instant::now(),
             last_look: Instant::now(),
             auto: AutoCorrect::default(),
             expected: None,
+            returned: None,
             last: None,
             keys: None,
             types_without_keys: false,
             pressed: None,
             settled: None,
             failures: 0,
-            unsuited: HashSet::new(),
+            is_unsuited: false,
             window: 0,
             app: String::new(),
             is_game: false,
@@ -240,6 +248,10 @@ impl Watcher {
             self.auto.enter(&field.text);
             self.settled = None;
             self.expected = None;
+            self.returned = None;
+            // A browser has many sites in one window, and only some of them are difficult.
+            self.failures = 0;
+            self.is_unsuited = false;
         }
         if !same_text {
             if same_field {
@@ -248,7 +260,20 @@ impl Watcher {
                 let has_key = self.keys.as_ref().is_some_and(|k| k.since_last() < LATE);
                 self.types_without_keys |= !is_own && !has_key;
             }
+            self.is_checked = false;
+        }
+        // This comes first, because looking for everything to mark in a long text takes a while.
+        let was_expected = self.expected.is_some();
+        self.auto_correct(&field);
+        let has_corrected = self.expected.is_some() && !was_expected;
+        // After a correction, the next look finds another text to mark.
+        if !self.is_checked && !has_corrected {
+            self.is_checked = true;
             let issues = self.checker.check(&field.text);
+            // Browsers make a new field of the same one at times. An open card stays open then.
+            if !issues.iter().eq(self.found.iter().map(|(issue, _)| issue)) {
+                self.generation += 1;
+            }
             self.found = issues
                 .into_iter()
                 .map(|issue| {
@@ -256,10 +281,10 @@ impl Watcher {
                     (issue, range)
                 })
                 .collect();
-            self.generation += 1;
         }
-        self.publish(&field);
-        self.auto_correct(&field);
+        if self.is_checked {
+            self.publish(&field);
+        }
         self.last = Some((self.window, Instant::now()));
         self.field = Some(field);
     }
@@ -306,13 +331,22 @@ impl Watcher {
                 // It was not taken back, and the message was not sent either.
                 self.failures += 1;
                 if self.failures >= MOST_FAILURES {
-                    self.unsuited.insert(self.window);
+                    self.is_unsuited = true;
                 }
             }
             self.expected = None;
         }
-        self.auto.follow(&field.text);
-        let is_wanted = self.settings.auto_correct && !self.unsuited.contains(&self.window);
+        if let Some(correction) = self.auto.follow(&field.text) {
+            self.returned = Some((correction, Instant::now()));
+        }
+        if let Some((correction, since)) = &self.returned {
+            // Ctrl is still held from Ctrl+Z at first.
+            let is_pause = || self.no_key_since_look(BREATH) && !system::holds_modifier();
+            if since.elapsed() > AWAY || is_pause() && field.deselect(correction, is_pause) {
+                self.returned = None;
+            }
+        }
+        let is_wanted = self.settings.auto_correct && !self.is_unsuited;
         let Some(caret) = field.caret.filter(|_| is_wanted && !field.has_selection) else {
             return;
         };
@@ -323,21 +357,53 @@ impl Watcher {
         let Some(correction) = self.auto.next(&mut self.checker, caret, rests) else {
             return;
         };
-        let is_pause = || self.no_key_since_look(BREATH) && !system::holds_modifier();
-        // Looking for it took a moment, so make sure that everything is still the same.
-        let is_same = |now: Field| {
-            now.text == field.text
-                && now.caret == field.caret
-                && !now.has_selection
-                && self.reader.is_same_field(&now, field)
-        };
-        if self.reader.focused().is_some_and(is_same) && field.correct(&correction, is_pause) {
+        if system::holds_modifier() {
+            return;
+        }
+        // What is typed from here on comes after the correction, so there is no need for a pause.
+        let hold = Hold::start();
+        let pause = if hold.is_some() { Duration::ZERO } else { BREATH };
+        let Some((field, correction)) = self.catch_up(field, correction) else { return };
+        let is_quiet = || self.no_key_since_look(pause) && !system::holds_modifier();
+        if field.correct(&correction, is_quiet) {
             if let Some((_, place)) = &mut self.settled {
                 let (new, old) =
                     (correction.right.chars().count(), correction.wrong.chars().count());
                 *place = (*place + new).saturating_sub(old);
             }
             self.expected = Some((self.auto.made(correction), Instant::now()));
+        }
+    }
+
+    /// Looking for the `correction` took a moment, in which more may have been typed. This waits until
+    /// the field shows that, and says what to correct then.
+    fn catch_up(&mut self, seen: &Field, correction: Correction) -> Option<(Field, Correction)> {
+        let start = Instant::now();
+        loop {
+            let pressed = self.keys.as_ref().map(Keys::pressed);
+            let now = self.reader.focused()?;
+            if now.has_selection || !self.reader.is_same_field(&now, seen) {
+                return None;
+            }
+            let caret = now.caret?;
+            if pressed == self.pressed {
+                // The field was known to show all of this.
+                let is_same = now.text == seen.text && now.caret == seen.caret;
+                return is_same.then_some((now, correction));
+            }
+            if self.is_up_to_date(pressed, caret) {
+                self.pressed = pressed;
+                if let Some(text) = self.auto.follow(&now.text) {
+                    self.returned = Some((text, Instant::now()));
+                    return None;
+                }
+                let correction = self.auto.next(&mut self.checker, caret, false)?;
+                return Some((now, correction));
+            }
+            if start.elapsed() > CATCH_UP {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -348,8 +414,14 @@ impl Watcher {
             self.settled = self.pressed.map(|pressed| (pressed, caret));
             return true;
         }
-        let Some((now, (then, place))) = self.pressed.zip(self.settled) else { return false };
-        now.others == then.others && place + (now.letters - then.letters) == caret
+        self.is_up_to_date(self.pressed, caret)
+    }
+
+    /// Whether everything that was `pressed` has moved the caret to where it is.
+    fn is_up_to_date(&self, pressed: Option<Pressed>, caret: usize) -> bool {
+        let Some((now, (then, place))) = pressed.zip(self.settled) else { return false };
+        let (more, less) = (now.letters - then.letters, now.backspaces - then.backspaces);
+        now.others == then.others && place + more == caret + less
     }
 
     fn no_key_since_look(&self, pause: Duration) -> bool {

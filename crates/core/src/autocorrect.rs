@@ -6,12 +6,15 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use crate::Checker;
+use crate::checker::sentence_ends;
+use crate::{Checker, Issue, Kind};
 
 /// More than this at once was pasted or put there by the app, not typed.
 const MOST_TYPED: usize = 30;
 /// How far behind the caret a correction may be.
 const REACH: usize = 120;
+/// The same for the grammar of a whole sentence, which is only known at its end.
+const SENTENCE_REACH: usize = 200;
 /// Corrections that are remembered, to notice when one is taken back.
 const REMEMBERED: usize = 20;
 /// How much of the text before a correction tells it from others.
@@ -25,11 +28,21 @@ pub struct Correction {
     pub right: String,
     /// How many characters are between the wrong text and the caret.
     pub behind: usize,
+    pub kind: Kind,
 }
 
 impl Correction {
     fn end(&self) -> usize {
         self.start + self.wrong.chars().count()
+    }
+
+    /// How many letters at the start are right already. They need not be typed again.
+    pub fn kept(&self) -> usize {
+        self.wrong
+            .chars()
+            .zip(self.right.chars())
+            .take_while(|(wrong, right)| wrong == right)
+            .count()
     }
 }
 
@@ -46,8 +59,10 @@ pub struct AutoCorrect {
     /// The part of `text` that was typed since the field got the focus or the caret jumped.
     typed: Range<usize>,
     done: Vec<Correction>,
-    /// What the person took back, in small letters. They want it like that.
+    /// Misspelled words that the person took back, in small letters. They want them like that.
     refused: HashSet<String>,
+    /// Where the person took a correction of the grammar back. The same words may be wrong elsewhere.
+    kept: Vec<Range<usize>>,
 }
 
 impl AutoCorrect {
@@ -56,13 +71,15 @@ impl AutoCorrect {
         self.text = text.chars().collect();
         self.typed = 0..0;
         self.done.clear();
+        self.kept.clear();
     }
 
-    /// Takes over what is in the field now.
-    pub fn follow(&mut self, text: &str) {
+    /// Takes over what is in the field now. If a correction was just taken back, this is the
+    /// correction.
+    pub fn follow(&mut self, text: &str) -> Option<Correction> {
         let new: Vec<char> = text.chars().collect();
         if new == self.text {
-            return;
+            return None;
         }
         let same = |pair: &(&char, &char)| pair.0 == pair.1;
         let start = self.text.iter().zip(&new).take_while(same).count();
@@ -78,6 +95,13 @@ impl AutoCorrect {
                 correction.start = moved(correction.start);
             }
         }
+        for kept in &mut self.kept {
+            if kept.start >= old_end {
+                *kept = moved(kept.start)..moved(kept.end);
+            }
+        }
+        // What was deleted or written anew is no longer what the person kept.
+        self.kept.retain(|kept| kept.end <= start || kept.start >= new_end);
         self.typed = if new_end - start > MOST_TYPED {
             0..0
         } else if start <= self.typed.end && old_end >= self.typed.start {
@@ -86,12 +110,25 @@ impl AutoCorrect {
             start..new_end
         };
         self.text = new;
-        let is_back = |correction: &Correction| {
-            let end = correction.end().min(self.text.len());
-            self.text[correction.start.min(end)..end].iter().copied().eq(correction.wrong.chars())
+        let has = |start: usize, words: &str| {
+            let there = self.text.get(start..).unwrap_or_default();
+            words.chars().count() <= there.len() && words.chars().zip(there).all(|(a, b)| a == *b)
         };
-        let refused = self.done.extract_if(.., |correction| is_back(correction));
-        self.refused.extend(refused.map(|correction| correction.wrong.to_lowercase()));
+        // "glaube," starts with "glaube" too, and is not back for that.
+        let is_back = |correction: &Correction| {
+            let (wrong, right) = (&correction.wrong, &correction.right);
+            has(correction.start, wrong)
+                && !(right.starts_with(wrong.as_str()) && has(correction.start, right))
+        };
+        let back: Vec<Correction> =
+            self.done.extract_if(.., |correction| is_back(correction)).collect();
+        for correction in &back {
+            match correction.kind {
+                Kind::Spelling => _ = self.refused.insert(correction.wrong.to_lowercase()),
+                Kind::Grammar => self.kept.push(correction.start..correction.end()),
+            }
+        }
+        back.into_iter().last()
     }
 
     /// The next thing to correct, with the caret at `caret`. `rests` says that nothing was typed for a
@@ -105,23 +142,60 @@ impl AutoCorrect {
         if finished < line || !(self.typed.start < finished && caret <= self.typed.end) {
             return None;
         }
-        let whole: String = self.text[line..=finished].iter().collect();
-        checker.sure_issues(&whole).into_iter().rev().find_map(|issue| {
-            let (start, end) = (line + issue.start, line + issue.end);
-            let between = &self.text[end..caret];
-            let is_wanted = start >= self.typed.start
-                && end <= finished
-                && between.len() <= REACH
-                // Anything else may take more or less than one press of an arrow key.
-                && between.iter().chain(issue.text.chars().collect::<Vec<_>>().iter()).all(is_plain)
-                && !self.refused.contains(&issue.text.to_lowercase());
-            let right = issue.fixes.into_iter().next()?.replacement;
-            is_wanted.then_some(Correction {
-                start,
-                wrong: issue.text,
-                right,
-                behind: between.len(),
-            })
+        // Only the last sentences count. A long paragraph would take so long to read that the next
+        // key is always there first.
+        let ends = sentence_ends(&self.text[line..=finished]);
+        let start_of =
+            |count: usize| line + ends.len().checked_sub(count + 1).map_or(0, |index| ends[index]);
+        let text = |range: Range<usize>| self.text[range].iter().collect::<String>();
+        // Once a sentence is finished, all of its grammar counts.
+        let (from, to) = (start_of(2), line + ends.last().unwrap_or(&0));
+        let whole = checker.sentence_issues(&text(from..to));
+        let whole = whole
+            .into_iter()
+            .filter_map(|issue| self.correction_of(issue, from, finished, caret, SENTENCE_REACH));
+        let from = start_of(1);
+        let sure = checker.sure_issues(&text(from..finished + 1));
+        let sure = sure
+            .into_iter()
+            .filter_map(|issue| self.correction_of(issue, from, finished, caret, REACH));
+        let wanted: Vec<Correction> = whole.chain(sure).collect();
+        // The last one first. Of two at the same place, the one that knows the whole sentence.
+        wanted
+            .into_iter()
+            .rev()
+            .max_by_key(|correction| correction.start + correction.wrong.chars().count())
+    }
+
+    /// Makes a correction of an issue in the text that starts at `from`, if it may be corrected.
+    fn correction_of(
+        &self,
+        issue: Issue,
+        from: usize,
+        finished: usize,
+        caret: usize,
+        reach: usize,
+    ) -> Option<Correction> {
+        let (start, end) = (from + issue.start, from + issue.end);
+        let between = &self.text[end..caret];
+        let right = issue.fixes.into_iter().next()?.replacement;
+        let is_wanted = start >= self.typed.start
+            && end <= finished
+            && between.len() <= reach
+            // Anything else may take more or less than one press of an arrow key.
+            && between.iter().copied().chain(issue.text.chars()).all(|c| is_plain(&c))
+            && !self.refused.contains(&issue.text.to_lowercase())
+            && !self.kept.iter().any(|kept| start < kept.end && kept.start < end)
+            // Two rules that disagree must not change it back and forth.
+            && !self.done.iter().any(|done| {
+                done.start == start && done.wrong == right && done.right == issue.text
+            });
+        is_wanted.then_some(Correction {
+            start,
+            wrong: issue.text,
+            right,
+            behind: between.len(),
+            kind: issue.kind,
         })
     }
 
@@ -139,6 +213,9 @@ impl AutoCorrect {
         self.typed.end = self.typed.end + new - old;
         for earlier in self.done.iter_mut().filter(|earlier| earlier.start > correction.start) {
             earlier.start = earlier.start + new - old;
+        }
+        for kept in self.kept.iter_mut().filter(|kept| kept.start > correction.start) {
+            *kept = kept.start + new - old..kept.end + new - old;
         }
         self.done.push(correction);
         if self.done.len() > REMEMBERED {

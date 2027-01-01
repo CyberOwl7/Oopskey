@@ -7,11 +7,17 @@ use flickwort_engine::{FixKind, Mistake};
 
 use crate::Settings;
 use crate::engine::{Engines, Language, Layout};
+use crate::near::is_alike;
 
 /// Lines remembered between checks, so that typing re-checks only the line being edited.
 const CACHE_LINES: usize = 2000;
 /// Longer lines are not prose, but data that somebody pasted.
 const LONGEST_LINE: usize = 5000;
+
+/// How many suggestions a misspelled word gets that the engine didn't have.
+const MORE_WORDS: usize = 3;
+/// How many pairs of words are tried for one without its space.
+const PAIRS_TRIED: usize = 5;
 
 /// Shorthand that people use in chats on purpose.
 const CASUAL: &[&str] = &[
@@ -74,8 +80,14 @@ pub struct Checker {
     show_unsure: bool,
     /// What was found in a line, for the language that the whole text is most likely in.
     cache: HashMap<(Language, String), Vec<Finding>>,
+    /// More suggestions for a misspelled word between its neighbors.
+    near: HashMap<String, Vec<String>>,
     words: HashSet<String>,
     ignored: HashSet<String>,
+    /// The last finished sentences that were looked at, and what to correct in them.
+    finished: (String, Vec<Issue>),
+    /// The same for the sentence that is being typed, up to its last finished word.
+    unfinished: (String, Vec<Issue>),
 }
 
 impl Checker {
@@ -85,8 +97,11 @@ impl Checker {
             languages: Vec::new(),
             show_unsure: false,
             cache: HashMap::new(),
+            near: HashMap::new(),
             words: HashSet::new(),
             ignored: HashSet::new(),
+            finished: Default::default(),
+            unfinished: Default::default(),
         };
         checker.configure(settings);
         checker
@@ -98,6 +113,9 @@ impl Checker {
         self.languages.extend(settings.english.then_some(Language::English));
         self.show_unsure = settings.unsure_suggestions;
         self.cache.clear();
+        self.finished = Default::default();
+        self.unfinished = Default::default();
+        self.near.clear();
     }
 
     pub fn set_words(&mut self, words: Vec<String>) {
@@ -106,6 +124,8 @@ impl Checker {
             self.engines.learn(&words);
             self.words = normal;
             self.cache.clear();
+            self.finished = Default::default();
+            self.unfinished = Default::default();
         }
     }
 
@@ -120,6 +140,8 @@ impl Checker {
         };
         self.fill_cache(language, text);
         let mut out = Vec::new();
+        // Misspelled words that may have been meant in more than one way.
+        let mut vague = Vec::new();
         let mut offset = 0;
         // Whether the line above runs on into this one, as in hard-wrapped text.
         let mut runs_on = false;
@@ -139,6 +161,9 @@ impl Checker {
                     && !self.is_accepted(&found.issue);
                 if is_wanted {
                     let issue = found.issue;
+                    if issue.kind == Kind::Spelling && !found.is_sure {
+                        vague.push((out.len(), line, issue.start));
+                    }
                     let (start, end) = (issue.start + offset, issue.end + offset);
                     out.push(Issue { start, end, ..issue });
                 }
@@ -149,23 +174,86 @@ impl Checker {
             }
             offset += piece.chars().count();
         }
+        for (at, line, start) in vague {
+            self.add_near(language, line, start, &mut out[at]);
+        }
         out
+    }
+
+    /// Adds more suggestions to a misspelled word, which starts at `start` in `line`.
+    fn add_near(&mut self, language: Language, line: &str, start: usize, issue: &mut Issue) {
+        let wrong = &issue.text;
+        if !(3..=20).contains(&wrong.chars().count()) || !wrong.chars().all(char::is_alphabetic) {
+            return;
+        }
+        let start = byte_index(line, start);
+        let range = start..start + wrong.len();
+        let before = line[..range.start].split_whitespace().next_back().unwrap_or_default();
+        let behind = line[range.end..].split_whitespace().next().unwrap_or_default();
+        let key = format!("{language:?} {before} {wrong} {behind}");
+        if !self.near.contains_key(&key) {
+            if self.near.len() > CACHE_LINES {
+                self.near.clear();
+            }
+            let found = self.find_near(language, line, range);
+            self.near.insert(key.clone(), found);
+        }
+        let is_new = |more: &&String| {
+            issue.fixes.iter().all(|fix| fix.replacement.to_lowercase() != more.to_lowercase())
+        };
+        let new: Vec<&String> = self.near[&key].iter().filter(is_new).take(MORE_WORDS).collect();
+        let new =
+            new.into_iter().map(|more| Fix { label: more.clone(), replacement: more.clone() });
+        issue.fixes.extend(new);
+    }
+
+    fn find_near(&self, language: Language, line: &str, range: Range<usize>) -> Vec<String> {
+        let mut languages = self.languages.clone();
+        languages.sort_by_key(|l| *l != language);
+        let language = self.engines.language_of(&languages, &line[..range.end]).unwrap_or(language);
+        let wrong = &line[range.clone()];
+        let has_capital = wrong.starts_with(char::is_uppercase);
+        // Two words are only worth a place if the sentence is right with them.
+        let fits = |pair: &String| {
+            let mut better = line.to_owned();
+            better.replace_range(range.clone(), pair);
+            let new = range.start..range.start + pair.len();
+            let fixes = self.engines.proofread(&languages, &better);
+            !fixes.iter().any(|fix| fix.range.start <= new.end && new.start <= fix.range.end)
+        };
+        let pairs = self.engines.near_pairs(language, wrong);
+        let pair = pairs.into_iter().take(PAIRS_TRIED).find(fits);
+        let words = self.engines.near_words(language, wrong, 2 * MORE_WORDS);
+        pair.as_deref()
+            .into_iter()
+            .chain(words)
+            .map(|word| if has_capital { capitalized(word) } else { word.to_owned() })
+            .collect()
     }
 
     /// What to correct without asking in a line that is still being typed. It ends with the space or
     /// the mark behind the last finished word.
-    pub(crate) fn sure_issues(&self, line: &str) -> Vec<Issue> {
+    pub(crate) fn sure_issues(&mut self, line: &str) -> Vec<Issue> {
+        // The same is asked many times while the next word is typed, and must take no time then.
+        if self.unfinished.0 != line {
+            self.unfinished = (line.to_owned(), self.find_sure_issues(line));
+        }
+        let wanted = self.unfinished.1.iter().filter(|issue| !self.is_accepted(issue));
+        wanted.cloned().collect()
+    }
+
+    fn find_sure_issues(&self, line: &str) -> Vec<Issue> {
         let Some(language) = self.language_of(line).filter(|_| line.len() <= LONGEST_LINE) else {
             return Vec::new();
         };
         let mut languages = self.languages.clone();
         languages.sort_by_key(|l| *l != language);
-        let mut certain = self.engines.mend(&languages, line);
+        let mut certain = self.engines.mend(&languages, line, false);
         certain.extend(self.engines.sure_spellings(&languages, line));
         let is_english = self.language_of_line(&languages, line) == Language::English;
         let last_word = line.trim_end().rfind(char::is_whitespace).unwrap_or(0);
         let is_certain = |issue: &Issue| {
-            let start = line.char_indices().nth(issue.start).map_or(line.len(), |(at, _)| at);
+            let start = byte_index(line, issue.start);
             let range = start..start + issue.text.len();
             certain
                 .iter()
@@ -177,6 +265,7 @@ impl Checker {
             // Whether another word fits the sentence is only clear once it goes on.
             let is_sure = found.is_sure && issue.end <= last_word;
             let Some(fix) = issue.fixes.first() else { return false };
+            let is_everyday = issue.end <= last_word && self.is_everyday_slip(&languages, issue);
             let is_slip = issue.kind == Kind::Grammar
                 || is_slip(&issue.text, &fix.replacement)
                     && if is_english {
@@ -186,18 +275,105 @@ impl Checker {
                         // a rare form of the word, most likely
                         issue.text.chars().next_back() == fix.replacement.chars().next_back()
                     };
-            let is_slip = is_slip || found.is_certain && is_misspelling(issue, found.is_sure);
+            let is_slip =
+                is_slip || is_everyday || found.is_certain && is_misspelling(issue, found.is_sure);
             // Small letters can be a choice, but hardly this one.
             let is_capital = issue.text.to_lowercase() == fix.replacement.to_lowercase();
             let is_i = issue.text == "i" && fix.replacement == "I" && found.is_certain;
             is_i || is_slip
                 && !is_capital
                 && (is_sure
+                    || is_everyday
                     || is_certain(issue)
                     || issue.end <= last_word && is_misspelling(issue, found.is_sure))
-                && !self.is_accepted(issue)
+        });
+        found.map(|found| self.without_new_capital(&languages, line, found.issue)).collect()
+    }
+
+    /// Whether only one word comes into question, and that is one of the most common of all. "Thiz" is
+    /// neither a name nor something rare then.
+    fn is_everyday_slip(&self, languages: &[Language], issue: &Issue) -> bool {
+        let [fix] = issue.fixes.as_slice() else { return false };
+        issue.kind == Kind::Spelling
+            && is_slip(&issue.text, &fix.replacement)
+            && self.engines.is_everyday(languages, &fix.replacement)
+            // Short words are close to many others.
+            && (issue.text.chars().count() > 3 || is_alike(&issue.text, &fix.replacement))
+            && !issue.text.chars().skip(1).any(char::is_uppercase)
+    }
+
+    /// "The sofware" is hardly about something with the name "Software".
+    fn without_new_capital(&self, languages: &[Language], line: &str, mut issue: Issue) -> Issue {
+        let small = with_small_letter_of(&issue.text, &issue.fixes[0].replacement);
+        if issue.kind == Kind::Spelling && small != issue.fixes[0].replacement {
+            let start = byte_index(line, issue.start);
+            let mut better = line.to_owned();
+            better.replace_range(start..start + issue.text.len(), &small);
+            if self.engines.is_right(languages, &better, start..start + small.len()) {
+                issue.fixes[0] = Fix { label: small.clone(), replacement: small };
+            }
+        }
+        issue
+    }
+
+    /// What to correct without asking in a line that ends with a finished sentence. All of its
+    /// grammar can be judged now, unlike while it was typed.
+    pub(crate) fn sentence_issues(&mut self, line: &str) -> Vec<Issue> {
+        // The line stays the same while the next sentence is typed.
+        if self.finished.0 != line {
+            self.finished = (line.to_owned(), self.find_sentence_issues(line));
+        }
+        let wanted = self.finished.1.iter().filter(|issue| !self.is_accepted(issue));
+        wanted.cloned().collect()
+    }
+
+    fn find_sentence_issues(&self, line: &str) -> Vec<Issue> {
+        let Some(language) = self.language_of(line).filter(|_| line.len() <= LONGEST_LINE) else {
+            return Vec::new();
+        };
+        let letters: Vec<char> = line.chars().collect();
+        let ends = sentence_ends(&letters);
+        // Of an English word like "pharaoh", the list may only know the one with a capital.
+        let is_german = self.language_of_line(&self.languages, line) == Language::German;
+        let found = self.check_line(language, line).into_iter().filter(|found| {
+            let issue = &found.issue;
+            let Some(fix) = issue.fixes.first() else { return false };
+            let is_capital = issue.text.to_lowercase() == fix.replacement.to_lowercase();
+            (issue.kind == Kind::Grammar && found.is_certain || is_german && is_capital && found.is_sure)
+                && !found.is_line_start
+                // Two spaces may be a habit.
+                && !issue.text.split_whitespace().eq(fix.replacement.split_whitespace())
+                && keeps_marks(&issue.text, &fix.replacement)
+                && if is_capital {
+                    wants_capitals(&letters, &ends, issue.start)
+                } else {
+                    let end = ends.iter().find(|end| **end >= issue.end);
+                    let end = *end.unwrap_or(&letters.len());
+                    let sentence: String = letters[..end].iter().collect();
+                    self.is_clearly_meant(language, &sentence, &issue.text, &fix.replacement)
+                }
         });
         found.map(|found| found.issue).collect()
+    }
+
+    /// Whether other words in the last sentence of `text` are likely enough to put them there
+    /// unasked. That takes more than to underline them.
+    fn is_clearly_meant(&self, language: Language, text: &str, wrong: &str, right: &str) -> bool {
+        let (old, new) = (bare_words(wrong), bare_words(right));
+        // A word that is missing or too much has no second opinion.
+        if old == new || old.len() != new.len() {
+            return true;
+        }
+        let mut languages = self.languages.clone();
+        languages.sort_by_key(|l| *l != language);
+        let mended = self.engines.mend(&languages, text, true);
+        let mut changed = old.iter().zip(&new).filter(|(old, new)| old != new);
+        changed.all(|(old, new)| {
+            mended.iter().any(|(range, right)| {
+                let wrong = bare_words(&text[range.clone()]);
+                wrong.iter().zip(&bare_words(right)).any(|pair| pair == (old, new))
+            })
+        })
     }
 
     /// The language that has more of the words. `None` if no language is turned on.
@@ -299,6 +475,17 @@ impl Checker {
             // "The auto correct behavior" is fine, but to the network "auto" is a car.
             let is_phrase = matches!(fix.kind, FixKind::Order | FixKind::Grammar);
             if is_phrase && is_english && follows_auto(line, &range) {
+                continue;
+            }
+            if is_english
+                && (wrong.split_once(' ').is_some_and(|(noun, end)| {
+                    end == "further" && replacements[0] == format!("further {noun}")
+                }) || goes_on_with_verb(line, &range, &replacements[0]))
+            {
+                continue;
+            }
+            // Both are possible nearly everywhere. Only the writer knows whether it was "a" or "the".
+            if is_english && !fix.is_certain && is_other_article(wrong, &replacements[0]) {
                 continue;
             }
             let is_line_start = line[..range.start].trim().is_empty();
@@ -462,6 +649,82 @@ fn issue(
     Issue { start, end, kind, message, fixes: fixes.collect(), text }
 }
 
+/// Whether the verb at `range` has the same subject as an earlier one. In "It appears to wait, then
+/// selects it", the network takes "selects" for a part of "to wait".
+fn goes_on_with_verb(line: &str, range: &Range<usize>, right: &str) -> bool {
+    const SUBJECTS: &[&str] = &["it", "he", "she", "this", "that", "which", "who"];
+    let wrong = &line[range.clone()];
+    let is_form = wrong.strip_suffix("es") == Some(right) || wrong.strip_suffix('s') == Some(right);
+    let start = line[..range.start].rfind(['.', '!', '?']).map_or(0, |at| at + 1);
+    let before = bare_words(&line[start..range.start]);
+    let is_next = before.last().is_some_and(|word| ["then", "and", "but"].contains(&word.as_str()));
+    is_form
+        && is_next
+        && before.windows(2).any(|pair| {
+            SUBJECTS.contains(&pair[0].as_str()) && pair[1].len() > 2 && pair[1].ends_with('s')
+        })
+}
+
+/// Words with a period that does not end a sentence, in small letters.
+const ABBREVIATIONS: &[&str] = &[
+    "abs", "approx", "art", "bspw", "bzgl", "bzw", "ca", "dr", "etc", "evtl", "fig", "ggf", "inkl",
+    "jr", "mio", "mr", "mrd", "mrs", "ms", "nr", "prof", "sog", "sr", "st", "str", "tel", "usw",
+    "vgl", "vs", "zzgl",
+];
+
+/// Where the sentences of a line end, behind their last mark. Only what has a space or nothing
+/// behind it is an end, and "..." is often a pause.
+pub(crate) fn sentence_ends(line: &[char]) -> Vec<usize> {
+    let is_mark = |c: &char| matches!(c, '.' | '!' | '?');
+    let is_closing = |c: &char| matches!(c, '"' | '“' | '”' | '\'' | '’' | ')' | '«' | '»');
+    let mut ends = Vec::new();
+    for at in (0..line.len()).filter(|at| is_mark(&line[*at])) {
+        let end = at + 1 + line[at + 1..].iter().take_while(|c| is_closing(c)).count();
+        if line.get(end).is_some_and(|c| !c.is_whitespace()) {
+            continue;
+        }
+        if line[at] == '.' {
+            let start = line[..at].iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1);
+            let word: String = line[start..at].iter().filter(|c| c.is_alphanumeric()).collect();
+            let word = word.to_lowercase();
+            let is_number =
+                !word.is_empty() && word.len() < 3 && word.chars().all(|c| c.is_ascii_digit());
+            // "z. B." and "J. Smith", but not "so do I."
+            let is_letter = word.chars().count() == 1 && word != "i";
+            let has_dots = line[start..at].contains(&'.');
+            if is_number || is_letter || has_dots || ABBREVIATIONS.contains(&word.as_str()) {
+                continue;
+            }
+        }
+        ends.push(end);
+    }
+    ends
+}
+
+/// Whether a small letter at `at` is a slip. Who starts a sentence with one writes everything like
+/// that, and a pause in the middle needs no capital behind it.
+fn wants_capitals(line: &[char], ends: &[usize], at: usize) -> bool {
+    let start = ends.iter().rfind(|end| **end <= at).copied().unwrap_or(0);
+    let first = line[start..].iter().find(|c| c.is_alphabetic());
+    let before = line[..at].iter().rfind(|c| !c.is_whitespace());
+    first.is_some_and(|c| c.is_uppercase()) && !matches!(before, Some('.' | '…'))
+}
+
+/// The words of a text in small letters, without the marks around them.
+fn bare_words(text: &str) -> Vec<String> {
+    let bare = |word: &str| word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    text.split_whitespace().map(bare).filter(|word| !word.is_empty()).collect()
+}
+
+/// Whether all marks that were typed are still there, in the same order, and only commas,
+/// apostrophes and hyphens are new.
+fn keeps_marks(wrong: &str, right: &str) -> bool {
+    let is_mark = |c: &char| !c.is_alphanumeric() && !c.is_whitespace();
+    let mut old = wrong.chars().filter(is_mark).peekable();
+    let is_fine = |c| old.next_if_eq(&c).is_some() || matches!(c, ',' | '\'' | '’' | '-');
+    right.chars().filter(is_mark).all(is_fine) && old.next().is_none()
+}
+
 /// Whether somebody who meant `right` may have typed `wrong`. Rare and foreign words, which the word
 /// lists don't have, are further from what is offered for them.
 fn is_slip(wrong: &str, right: &str) -> bool {
@@ -492,7 +755,19 @@ fn is_misspelling(issue: &Issue, is_sure: bool) -> bool {
         && wrong.len() >= 5
         && wrong.first() == right.first()
         && right.iter().all(|c| c.is_alphabetic())
-        && (is_sure && distance(&wrong, &right) <= 2 || is_clear && distance(&wrong, &right) == 1)
+        && match distance(&wrong, &right) {
+            0 | 1 => is_sure || is_clear,
+            2 => is_sure || is_clear && is_scrambled(&wrong, &right),
+            3 => is_clear && wrong.len() >= 7 && is_scrambled(&wrong, &right),
+            _ => false,
+        }
+}
+
+/// Whether both have the same letters in another order, give or take one, like "anayalze".
+fn is_scrambled(a: &[char], b: &[char]) -> bool {
+    let (mut a, mut b) = (a.to_vec(), b.to_vec());
+    a.retain(|letter| b.iter().position(|other| other == letter).map(|at| b.remove(at)).is_none());
+    a.len() <= 1 && b.len() <= 1
 }
 
 /// How many letters are missing, too much, wrong, or swapped with the next one.
@@ -602,6 +877,28 @@ fn with_first_letter_of(word: &str, text: &str) -> String {
         }
         _ => text.to_owned(),
     }
+}
+
+/// Gives `text` a small first letter if `word` has one.
+fn with_small_letter_of(word: &str, text: &str) -> String {
+    let mut letters = text.chars();
+    match letters.next() {
+        Some(first) if first.is_uppercase() && word.starts_with(char::is_lowercase) => {
+            first.to_lowercase().chain(letters).collect()
+        }
+        _ => text.to_owned(),
+    }
+}
+
+fn is_other_article(wrong: &str, right: &str) -> bool {
+    let (wrong, right) = (wrong.to_lowercase(), right.to_lowercase());
+    let is_open = |word: &str| word == "a" || word == "an";
+    wrong == "the" && is_open(&right) || is_open(&wrong) && right == "the"
+}
+
+/// Where the `char` with this number starts.
+fn byte_index(text: &str, at: usize) -> usize {
+    text.char_indices().nth(at).map_or(text.len(), |(index, _)| index)
 }
 
 fn capitalized(word: &str) -> String {

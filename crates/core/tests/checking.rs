@@ -235,12 +235,14 @@ fn store_round_trips_and_keeps_a_broken_file() {
 }
 
 #[test]
-fn knows_that_auto_is_not_only_a_car() {
+fn leaves_what_the_network_misreads_alone() {
     let settings = Settings { unsure_suggestions: true, ..Settings::default() };
     let mut checker = Checker::new(&settings, Layout::Qwertz);
     for right in [
         "I am not happy with the auto correct behavior, though.",
         "The auto correct behavior is odd.",
+        "Are you able to accelerate the editing process of a sentence further?",
+        "Currently it appears to wait for me to stop, then selects the sentence and corrects it.",
         "It asks me despite me checking the auto correct.",
     ] {
         assert_eq!(checker.check(right), []);
@@ -262,4 +264,24 @@ fn older_settings_get_the_new_ones_and_words_can_go() {
     store.stop_ignoring("spelling\tteh").unwrap();
     assert!(store.ignored().is_empty());
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn offers_what_is_two_slips_away() {
+    let mut checker = Checker::new(&Settings::default(), Layout::Qwertz);
+    for (text, wrong, right) in [
+        ("More efficient, more error rebost,", "rebost", "robust"),
+        ("Latest build installed and ready obe used?", "obe", "to be"),
+    ] {
+        let found = checker.check(text);
+        let issue = found.iter().find(|issue| issue.text == wrong).expect(wrong);
+        assert!(issue.fixes.iter().any(|fix| fix.replacement == right), "{issue:?}");
+    }
+}
+
+#[test]
+fn leaves_the_choice_of_an_article_to_the_writer() {
+    let settings = Settings { unsure_suggestions: true, ..Default::default() };
+    let mut checker = Checker::new(&settings, Layout::Qwertz);
+    assert_eq!(checker.check("We definitely need the cat"), []);
 }
