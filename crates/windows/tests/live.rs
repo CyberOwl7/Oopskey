@@ -730,7 +730,7 @@ fn corrects_searches_in_the_address_bar() {
     let reader = Reader::new().unwrap();
     wait_for("the browser", || package_field(&reader));
     for (typed, wanted) in [
-        ("how I recieved my frist letter ", "how I received my first letter"),
+        ("how I recieved my wierd letter ", "how I received my weird letter"),
         ("example.com/recieved teh ", "example.com/recieved teh"),
     ] {
         press(&[VK_CONTROL, VIRTUAL_KEY(b'L' as u16)]);
