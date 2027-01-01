@@ -35,6 +35,15 @@ impl Correction {
     fn end(&self) -> usize {
         self.start + self.wrong.chars().count()
     }
+
+    /// How many letters at the start are right already. They need not be typed again.
+    pub fn kept(&self) -> usize {
+        self.wrong
+            .chars()
+            .zip(self.right.chars())
+            .take_while(|(wrong, right)| wrong == right)
+            .count()
+    }
 }
 
 /// How to tell whether a correction is in the field: the text around it before and after.

@@ -4,6 +4,7 @@ mod autocorrect;
 pub mod built_in;
 mod checker;
 mod engine;
+mod near;
 mod settings;
 mod shortcut;
 

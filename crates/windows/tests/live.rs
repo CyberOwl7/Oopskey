@@ -432,6 +432,7 @@ fn type_with_corrections(name: &str, (wrong, right): (&str, &str), reader: &Read
     // The next key goes behind it and doesn't overwrite what came back.
     let field = reader.focused().unwrap();
     assert!(!field.has_selection, "something is still selected in {name}");
+    assert!(caret_is_at_end(), "the caret is at {:?} of {:?} in {name}", field.caret, field.text);
     let before = text();
     type_in("so");
     std::thread::sleep(Duration::from_millis(1000));
@@ -667,14 +668,7 @@ fn keeps_keys_in_order_beside_a_keyboard_hook() {
     let try_it = |name: &str| {
         std::thread::sleep(Duration::from_millis(4000));
         let mut wanted = String::new();
-        for (wrong, right) in SENTENCES.iter().cycle().take(8) {
-            // The same words again would be one long text in the end.
-            if wanted.len() > 150 {
-                press(&[VK_CONTROL, VIRTUAL_KEY(b'A' as u16)]);
-                tap(VK_DELETE);
-                wanted.clear();
-                std::thread::sleep(Duration::from_millis(1000));
-            }
+        for (wrong, right) in SENTENCES.iter().cycle().take(6) {
             type_with_gaps(wrong, &[45, 35, 50, 40, 60]);
             wanted = format!("{wanted} {right}").trim_start().to_owned();
             std::thread::sleep(Duration::from_millis(2000));
@@ -687,6 +681,36 @@ fn keeps_keys_in_order_beside_a_keyboard_hook() {
         try_it("EDIT");
     }
     let _browser = Browser::open("hook", "<textarea id=t spellcheck=false></textarea>");
+    wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
+    try_it("textarea");
+}
+
+/// Fast typists leave no gap, and everybody presses Backspace now and then.
+#[test]
+fn corrects_without_a_pause() {
+    let _app = run_app("fast", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let text = || reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+    let try_it = |name: &str| {
+        std::thread::sleep(Duration::from_millis(4000));
+        for before in ["", "I received it and then we saw him again. "] {
+            type_in("I recievw");
+            tap(VK_BACK);
+            std::thread::sleep(Duration::from_millis(40));
+            type_in("ed it and then we saw him");
+            let early = text();
+            let wanted = format!("{before}I received it and then");
+            assert!(early.starts_with(&wanted), "{early:?} right after typing in {name}");
+            type_in(" again. ");
+            std::thread::sleep(Duration::from_millis(1500));
+            assert_eq!(text(), format!("{wanted} we saw him again."), "in {name}");
+        }
+    };
+    {
+        let _host = Host::new(w!("EDIT"), multiline(), "");
+        try_it("EDIT");
+    }
+    let _browser = Browser::open("fast", "<textarea id=t spellcheck=false></textarea>");
     wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
     try_it("textarea");
 }

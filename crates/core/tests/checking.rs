@@ -265,3 +265,23 @@ fn older_settings_get_the_new_ones_and_words_can_go() {
     assert!(store.ignored().is_empty());
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn offers_what_is_two_slips_away() {
+    let mut checker = Checker::new(&Settings::default(), Layout::Qwertz);
+    for (text, wrong, right) in [
+        ("More efficient, more error rebost,", "rebost", "robust"),
+        ("Latest build installed and ready obe used?", "obe", "to be"),
+    ] {
+        let found = checker.check(text);
+        let issue = found.iter().find(|issue| issue.text == wrong).expect(wrong);
+        assert!(issue.fixes.iter().any(|fix| fix.replacement == right), "{issue:?}");
+    }
+}
+
+#[test]
+fn leaves_the_choice_of_an_article_to_the_writer() {
+    let settings = Settings { unsure_suggestions: true, ..Default::default() };
+    let mut checker = Checker::new(&settings, Layout::Qwertz);
+    assert_eq!(checker.check("We definitely need the cat"), []);
+}

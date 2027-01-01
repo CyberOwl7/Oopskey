@@ -223,8 +223,6 @@ impl Field {
     /// Corrects what was typed just before the caret, and puts the caret back. `is_quiet` says whether
     /// still nothing else was typed.
     pub fn correct(&self, correction: &Correction, is_quiet: impl Fn() -> bool) -> bool {
-        // What is typed from here on comes after the correction.
-        let _hold = Hold::start();
         if correction.behind <= MOST_RETYPED {
             self.retype(correction, is_quiet)
         } else {
@@ -232,14 +230,15 @@ impl Field {
         }
     }
 
-    /// Selects from the caret back to the mistake and types all of that again. That is over so
-    /// quickly that somebody who types on doesn't notice.
+    /// Selects from the caret back to the first wrong letter and types all of that again. The fewer
+    /// letters that are, the less there is to see of it.
     fn retype(&self, correction: &Correction, is_quiet: impl Fn() -> bool) -> bool {
-        let length = correction.wrong.chars().count() + correction.behind;
-        let behind = self.text.chars().skip(correction.start + length - correction.behind);
+        let (wrong, kept) = (correction.wrong.chars().count(), correction.kept());
+        let length = wrong - kept + correction.behind;
+        let behind = self.text.chars().skip(correction.start + wrong);
         // Web pages turn a space into this one where they need it.
         let behind = behind.take(correction.behind).map(|c| if c == '\u{a0}' { ' ' } else { c });
-        let right = format!("{}{}", correction.right, behind.collect::<String>());
+        let right: String = correction.right.chars().skip(kept).chain(behind).collect();
         system::end_undo_step();
         // Rich text boxes ignore arrow keys that come this fast, but can be told what to change.
         if self.is_rich_text() {
@@ -271,9 +270,13 @@ impl Field {
         };
         let Ok(selected) = selected.map(|selected| plain(&string(selected))) else { return false };
         let length = correction.wrong.chars().count() + correction.behind;
-        let text: String = self.text.chars().skip(correction.start).take(length).collect();
+        let kept = correction.kept();
+        let text = self.text.chars().skip(correction.start + kept).take(length - kept);
+        let text: String = text.collect();
         // Far behind the caret, only the mistake itself was replaced.
-        let steps = if selected == plain(&text) {
+        let steps = if selected.is_empty() {
+            return false;
+        } else if selected == plain(&text) {
             0
         } else if selected == plain(&correction.wrong) {
             correction.behind
@@ -281,6 +284,9 @@ impl Field {
             return false;
         };
         let _hold = Hold::start();
+        if self.is_rich_text() && steps == 0 {
+            return is_quiet() && system::end_selection();
+        }
         // The first one only goes to the end of the selection.
         let keys: Vec<INPUT> = (0..=steps).flat_map(|_| press(VK_RIGHT)).collect();
         is_quiet() && unsafe { SendInput(&keys, size_of::<INPUT>() as i32) } == keys.len() as u32

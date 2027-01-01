@@ -52,6 +52,12 @@ fn corrects_what_was_just_typed() {
         ("Das ist nähmlich so ", "Das ist nämlich so "),
         ("I recieved it and\u{a0}", "I received it and\u{a0}"),
         ("i think so ", "I think so "),
+        ("Thiz iz a test. ", "This is a test. "),
+        ("Ther are many ways ", "There are many ways "),
+        ("The sofware is slow ", "The software is slow "),
+        // It could be "to be" as well as "one".
+        ("It is ready obe used ", "It is ready obe used "),
+        ("wuz that you ", "wuz that you "),
         ("Das ist warscheinlich viel leicht so. ", "Das ist wahrscheinlich vielleicht so. "),
         ("Wegen dem schlechten Wetter blieb ich. ", "Wegen des schlechten Wetters blieb ich. "),
     ] {
