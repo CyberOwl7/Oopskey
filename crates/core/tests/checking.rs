@@ -235,12 +235,14 @@ fn store_round_trips_and_keeps_a_broken_file() {
 }
 
 #[test]
-fn knows_that_auto_is_not_only_a_car() {
+fn leaves_what_the_network_misreads_alone() {
     let settings = Settings { unsure_suggestions: true, ..Settings::default() };
     let mut checker = Checker::new(&settings, Layout::Qwertz);
     for right in [
         "I am not happy with the auto correct behavior, though.",
         "The auto correct behavior is odd.",
+        "Are you able to accelerate the editing process of a sentence further?",
+        "Currently it appears to wait for me to stop, then selects the sentence and corrects it.",
         "It asks me despite me checking the auto correct.",
     ] {
         assert_eq!(checker.check(right), []);

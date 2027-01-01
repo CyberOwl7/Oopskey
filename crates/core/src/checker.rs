@@ -78,6 +78,8 @@ pub struct Checker {
     ignored: HashSet<String>,
     /// The last finished sentences that were looked at, and what to correct in them.
     finished: (String, Vec<Issue>),
+    /// The same for the sentence that is being typed, up to its last finished word.
+    unfinished: (String, Vec<Issue>),
 }
 
 impl Checker {
@@ -90,6 +92,7 @@ impl Checker {
             words: HashSet::new(),
             ignored: HashSet::new(),
             finished: Default::default(),
+            unfinished: Default::default(),
         };
         checker.configure(settings);
         checker
@@ -102,6 +105,7 @@ impl Checker {
         self.show_unsure = settings.unsure_suggestions;
         self.cache.clear();
         self.finished = Default::default();
+        self.unfinished = Default::default();
     }
 
     pub fn set_words(&mut self, words: Vec<String>) {
@@ -111,6 +115,7 @@ impl Checker {
             self.words = normal;
             self.cache.clear();
             self.finished = Default::default();
+            self.unfinished = Default::default();
         }
     }
 
@@ -159,7 +164,16 @@ impl Checker {
 
     /// What to correct without asking in a line that is still being typed. It ends with the space or
     /// the mark behind the last finished word.
-    pub(crate) fn sure_issues(&self, line: &str) -> Vec<Issue> {
+    pub(crate) fn sure_issues(&mut self, line: &str) -> Vec<Issue> {
+        // The same is asked many times while the next word is typed, and must take no time then.
+        if self.unfinished.0 != line {
+            self.unfinished = (line.to_owned(), self.find_sure_issues(line));
+        }
+        let wanted = self.unfinished.1.iter().filter(|issue| !self.is_accepted(issue));
+        wanted.cloned().collect()
+    }
+
+    fn find_sure_issues(&self, line: &str) -> Vec<Issue> {
         let Some(language) = self.language_of(line).filter(|_| line.len() <= LONGEST_LINE) else {
             return Vec::new();
         };
@@ -200,7 +214,6 @@ impl Checker {
                 && (is_sure
                     || is_certain(issue)
                     || issue.end <= last_word && is_misspelling(issue, found.is_sure))
-                && !self.is_accepted(issue)
         });
         found.map(|found| found.issue).collect()
     }
@@ -366,6 +379,13 @@ impl Checker {
             if is_phrase && is_english && follows_auto(line, &range) {
                 continue;
             }
+            if is_english
+                && (wrong.split_once(' ').is_some_and(|(noun, end)| {
+                    end == "further" && replacements[0] == format!("further {noun}")
+                }) || goes_on_with_verb(line, &range, &replacements[0]))
+            {
+                continue;
+            }
             let is_line_start = line[..range.start].trim().is_empty();
             if !is_sentence {
                 // Nor do they need a mark at the end, or an "I" before "am on my way".
@@ -525,6 +545,22 @@ fn issue(
     });
     let end = start + text.chars().count();
     Issue { start, end, kind, message, fixes: fixes.collect(), text }
+}
+
+/// Whether the verb at `range` has the same subject as an earlier one. In "It appears to wait, then
+/// selects it", the network takes "selects" for a part of "to wait".
+fn goes_on_with_verb(line: &str, range: &Range<usize>, right: &str) -> bool {
+    const SUBJECTS: &[&str] = &["it", "he", "she", "this", "that", "which", "who"];
+    let wrong = &line[range.clone()];
+    let is_form = wrong.strip_suffix("es") == Some(right) || wrong.strip_suffix('s') == Some(right);
+    let start = line[..range.start].rfind(['.', '!', '?']).map_or(0, |at| at + 1);
+    let before = bare_words(&line[start..range.start]);
+    let is_next = before.last().is_some_and(|word| ["then", "and", "but"].contains(&word.as_str()));
+    is_form
+        && is_next
+        && before.windows(2).any(|pair| {
+            SUBJECTS.contains(&pair[0].as_str()) && pair[1].len() > 2 && pair[1].ends_with('s')
+        })
 }
 
 /// Words with a period that does not end a sentence, in small letters.

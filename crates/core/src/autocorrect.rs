@@ -133,31 +133,41 @@ impl AutoCorrect {
         if finished < line || !(self.typed.start < finished && caret <= self.typed.end) {
             return None;
         }
-        let whole: String = self.text[line..=finished].iter().collect();
-        // Once a sentence is finished, all of its grammar counts.
+        // Only the last sentences count. A long paragraph would take so long to read that the next
+        // key is always there first.
         let ends = sentence_ends(&self.text[line..=finished]);
-        let sentences: String = self.text[line..line + ends.last().unwrap_or(&0)].iter().collect();
-        let mut issues = checker.sentence_issues(&sentences);
-        let whole_sentences = issues.len();
-        issues.extend(checker.sure_issues(&whole));
-        let wanted = issues.into_iter().enumerate().filter_map(|(index, issue)| {
-            let reach = if index < whole_sentences { SENTENCE_REACH } else { REACH };
-            self.correction_of(issue, line, finished, caret, reach)
-        });
+        let start_of =
+            |count: usize| line + ends.len().checked_sub(count + 1).map_or(0, |index| ends[index]);
+        let text = |range: Range<usize>| self.text[range].iter().collect::<String>();
+        // Once a sentence is finished, all of its grammar counts.
+        let (from, to) = (start_of(2), line + ends.last().unwrap_or(&0));
+        let whole = checker.sentence_issues(&text(from..to));
+        let whole = whole
+            .into_iter()
+            .filter_map(|issue| self.correction_of(issue, from, finished, caret, SENTENCE_REACH));
+        let from = start_of(1);
+        let sure = checker.sure_issues(&text(from..finished + 1));
+        let sure = sure
+            .into_iter()
+            .filter_map(|issue| self.correction_of(issue, from, finished, caret, REACH));
+        let wanted: Vec<Correction> = whole.chain(sure).collect();
         // The last one first. Of two at the same place, the one that knows the whole sentence.
-        wanted.rev().max_by_key(|correction| correction.start + correction.wrong.chars().count())
+        wanted
+            .into_iter()
+            .rev()
+            .max_by_key(|correction| correction.start + correction.wrong.chars().count())
     }
 
-    /// Makes a correction of an issue in the line that starts at `line`, if it may be corrected.
+    /// Makes a correction of an issue in the text that starts at `from`, if it may be corrected.
     fn correction_of(
         &self,
         issue: Issue,
-        line: usize,
+        from: usize,
         finished: usize,
         caret: usize,
         reach: usize,
     ) -> Option<Correction> {
-        let (start, end) = (line + issue.start, line + issue.end);
+        let (start, end) = (from + issue.start, from + issue.end);
         let between = &self.text[end..caret];
         let right = issue.fixes.into_iter().next()?.replacement;
         let is_wanted = start >= self.typed.start

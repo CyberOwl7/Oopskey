@@ -29,7 +29,7 @@ const LONG_BREATH: Duration = Duration::from_millis(350);
 /// Text that changes this long after the last key was not typed with one.
 const LATE: Duration = Duration::from_millis(1000);
 /// After this long without a change, a mark behind a word finishes the sentence.
-const REST: Duration = Duration::from_millis(600);
+const REST: Duration = Duration::from_millis(300);
 /// After this long, a field counts as a new one.
 const AWAY: Duration = Duration::from_secs(3);
 /// This many corrections in a row may go wrong before a window gets no more.
