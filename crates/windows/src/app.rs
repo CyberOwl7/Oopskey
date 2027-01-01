@@ -716,6 +716,13 @@ impl App {
     }
 
     fn picked(&mut self, pick: Pick) {
+        // Only the window in front may bring another one there, so the settings open before the
+        // menu gives the focus back.
+        match pick {
+            Pick::Dictionary => self.open_settings(Some(Page::Dictionary)),
+            Pick::Settings => self.open_settings(None),
+            _ => {}
+        }
         self.close_menu();
         match pick {
             Pick::Check => self.act(Act::Check),
@@ -730,8 +737,7 @@ impl App {
                 let _ = unsafe { SetForegroundWindow(HWND(self.view.window as *mut _)) };
                 self.refresh();
             }
-            Pick::Dictionary => self.open_settings(Some(Page::Dictionary)),
-            Pick::Settings => self.open_settings(None),
+            Pick::Dictionary | Pick::Settings => {}
             Pick::Quit => unsafe {
                 // Not at once: the app is in use here, and the icon in the tray has to go too.
                 let _ = PostMessageW(Some(self.main), WM_CLOSE, WPARAM(0), LPARAM(0));

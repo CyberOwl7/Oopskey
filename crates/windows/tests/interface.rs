@@ -57,6 +57,17 @@ impl App {
     /// Clicks the icon in the tray.
     fn menu(&self) -> HWND {
         unsafe {
+            // A real click lets Oopskey come to the front. Here, a key that does nothing allows
+            // this test to, and the test passes that on.
+            let key = |flags| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT { wVk: VK_F24, dwFlags: flags, ..Default::default() },
+                },
+            };
+            let press = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+            SendInput(&press, size_of::<INPUT>() as i32);
+            let _ = AllowSetForegroundWindow(self.process.id());
             let main = FindWindowW(w!("OopskeyMain"), None).unwrap();
             let click = LPARAM(WM_RBUTTONUP as isize);
             PostMessageW(Some(main), WM_TRAY, WPARAM(0), click).unwrap();
@@ -100,6 +111,12 @@ fn type_in(window: HWND, text: &str) {
     }
 }
 
+fn is_in_front(window: HWND) {
+    wait_for("the window to be in front", || unsafe {
+        (GetForegroundWindow() == window).then_some(())
+    });
+}
+
 /// Saves the screen for a person to look at, where OOPSKEY_SHOTS says.
 fn screenshot(name: &str) {
     let Some(folder) = std::env::var_os("OOPSKEY_SHOTS") else {
@@ -140,6 +157,7 @@ fn settings_are_saved_at_once() {
     let app = App::start("settings", r#"{"theme":"dark"}"#, "Oopskey\nBeckon\n");
     keys(app.menu(), &[VK_S, VK_RETURN]);
     let settings = shown(w!("OopskeySettings"));
+    is_in_front(settings);
     screenshot("6-settings-checking.png");
     // After the four pages and "Check my typing" comes German.
     keys(settings, &[VK_TAB; 6]);
@@ -163,6 +181,7 @@ fn words_are_added_and_removed() {
     let app = App::start("words", r#"{"theme":"light"}"#, "Oopskey\nBeckon\n");
     keys(app.menu(), &[VK_D, VK_RETURN]);
     let settings = shown(w!("OopskeySettings"));
+    is_in_front(settings);
     type_in(settings, "Flickwört");
     std::thread::sleep(Duration::from_millis(300));
     screenshot("8-settings-dictionary-light.png");
