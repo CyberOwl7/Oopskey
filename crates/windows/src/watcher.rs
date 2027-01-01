@@ -9,6 +9,7 @@ use oopskey_core::{AutoCorrect, Checker, Issue, Made, Settings, Store};
 use windows::Win32::Foundation::RECT;
 
 use crate::beckon::{self, Answer};
+use crate::keys::{Keys, Pressed};
 use crate::reader::{Field, Range, Reader};
 use crate::system;
 
@@ -21,10 +22,9 @@ const PAUSE: Duration = Duration::from_millis(1200);
 
 /// The same while somebody types and wants mistakes corrected.
 const TYPING_TICK: Duration = Duration::from_millis(30);
-/// Automatic corrections wait this long after the last input, so that the field has taken it in. There
-/// is such a gap between most keys.
-const BREATH: Duration = Duration::from_millis(80);
-/// The same if there is always some input, as from a mouse that trembles. Then only the text counts.
+/// Automatic corrections leave this much room after the last key. There is such a gap between most.
+const BREATH: Duration = Duration::from_millis(30);
+/// This long after the last key, every field shows what was typed.
 const LONG_BREATH: Duration = Duration::from_millis(350);
 /// After this long without a change, a mark behind a word finishes the sentence.
 const REST: Duration = Duration::from_millis(600);
@@ -81,6 +81,11 @@ pub struct Watcher {
     auto: AutoCorrect,
     /// The last correction and when it was made, until the field shows it.
     expected: Option<(Made, Instant)>,
+    keys: Option<Keys>,
+    /// What was pressed before the field was last looked at.
+    pressed: Option<Pressed>,
+    /// What was pressed when a field surely showed everything, and where the caret was then.
+    settled: Option<(Pressed, usize)>,
     /// How many corrections in a row went wrong.
     failures: usize,
     /// Windows where corrections don't work. They get no more.
@@ -117,6 +122,9 @@ impl Watcher {
             last_look: Instant::now(),
             auto: AutoCorrect::default(),
             expected: None,
+            keys: None,
+            pressed: None,
+            settled: None,
             failures: 0,
             unsuited: HashSet::new(),
             window: 0,
@@ -188,6 +196,10 @@ impl Watcher {
         if self.paused || self.settings.is_excluded(&self.app) || self.is_in_game() {
             return self.clear();
         }
+        if self.settings.auto_correct && self.keys.is_none() {
+            self.keys = Keys::watch();
+        }
+        self.pressed = self.keys.as_ref().map(Keys::pressed);
         let Some(field) = self.reader.focused() else {
             return self.clear();
         };
@@ -197,6 +209,7 @@ impl Watcher {
         let same_text = same_field && self.field.as_ref().is_some_and(|old| old.text == field.text);
         if !same_field {
             self.auto.enter(&field.text);
+            self.settled = None;
             self.expected = None;
         }
         if !same_text {
@@ -256,22 +269,17 @@ impl Watcher {
         }
         self.auto.follow(&field.text);
         let is_wanted = self.settings.auto_correct && !self.unsuited.contains(&self.window);
-        let changed = self.text_changed;
-        let is_pause = || {
-            let is_still = system::since_last_input() >= BREATH
-                || changed.elapsed() >= LONG_BREATH && !system::holds_key();
-            is_still && !system::holds_modifier()
-        };
         let Some(caret) = field.caret.filter(|_| is_wanted && !field.has_selection) else {
             return;
         };
-        if !is_pause() || !field.is_for_prose() {
+        if !self.shows_all_that_was_typed(caret) || !field.is_for_prose() {
             return;
         }
-        let Some(correction) = self.auto.next(&mut self.checker, caret, changed.elapsed() >= REST)
-        else {
+        let rests = self.text_changed.elapsed() >= REST;
+        let Some(correction) = self.auto.next(&mut self.checker, caret, rests) else {
             return;
         };
+        let is_pause = || self.no_key_since_look(BREATH) && !system::holds_modifier();
         // Looking for it took a moment, so make sure that everything is still the same.
         let is_same = |now: Field| {
             now.text == field.text
@@ -280,7 +288,31 @@ impl Watcher {
                 && self.reader.is_same_field(&now, field)
         };
         if self.reader.focused().is_some_and(is_same) && is_pause() && field.correct(&correction) {
+            if let Some((_, place)) = &mut self.settled {
+                let (new, old) =
+                    (correction.right.chars().count(), correction.wrong.chars().count());
+                *place = (*place + new).saturating_sub(old);
+            }
             self.expected = Some((self.auto.made(correction), Instant::now()));
+        }
+    }
+
+    /// Whether the field is not behind what was typed. Each letter moved the caret by one since it
+    /// was last certain. After a longer pause it is certain again.
+    fn shows_all_that_was_typed(&mut self, caret: usize) -> bool {
+        if self.no_key_since_look(LONG_BREATH) {
+            self.settled = self.pressed.map(|pressed| (pressed, caret));
+            return true;
+        }
+        let Some((now, (then, place))) = self.pressed.zip(self.settled) else { return false };
+        now.others == then.others && place + (now.letters - then.letters) == caret
+    }
+
+    fn no_key_since_look(&self, pause: Duration) -> bool {
+        match &self.keys {
+            Some(keys) => keys.since_last() >= pause && Some(keys.pressed()) == self.pressed,
+            // Without a count, only a pause says that.
+            None => system::since_last_input() >= LONG_BREATH,
         }
     }
 

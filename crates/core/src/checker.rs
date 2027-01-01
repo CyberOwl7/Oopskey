@@ -267,7 +267,9 @@ impl Checker {
         let mut languages = self.languages.clone();
         languages.sort_by_key(|l| *l != language);
 
-        let known = self.engines.mistakes(self.language_of_line(&languages, line), line);
+        let line_language = self.language_of_line(&languages, line);
+        let is_english = line_language == Language::English;
+        let known = self.engines.mistakes(line_language, line);
         // The network understands the rest of the sentence better without these mistakes.
         let mut patched = Patched::new(line, known);
         let original = line;
@@ -292,6 +294,11 @@ impl Checker {
             if ends_with_comma && line[range.end..].trim().is_empty() && wrong.ends_with(',')
                 || wrong == "links" && replacements[0] == "Links"
             {
+                continue;
+            }
+            // "The auto correct behavior" is fine, but to the network "auto" is a car.
+            let is_phrase = matches!(fix.kind, FixKind::Order | FixKind::Grammar);
+            if is_phrase && is_english && follows_auto(line, &range) {
                 continue;
             }
             let is_line_start = line[..range.start].trim().is_empty();
@@ -538,6 +545,8 @@ fn message(kind: FixKind, wrong: &str, right: &str) -> String {
     let commas = |s: &str| s.matches(',').count();
     let text = match kind {
         FixKind::Spelling => "Not spelled like this",
+        // An article that was added changes the capital as well.
+        FixKind::Order if count(right) > count(wrong) => "A word is missing",
         FixKind::Order => "The words are in the wrong order",
         FixKind::Grammar if count(right) > count(wrong) => "A word is missing",
         FixKind::Grammar if count(right) < count(wrong) => "A word is too much",
@@ -572,6 +581,13 @@ fn message_for_mistake(wrong: &str, right: &str) -> String {
         "Written as separate words"
     };
     text.to_owned()
+}
+
+/// Whether `range` has "auto" as a word of its own in it or just before it, as in "auto save".
+fn follows_auto(line: &str, range: &Range<usize>) -> bool {
+    let before = line[..range.start].split_whitespace().next_back();
+    let inside = line[range.clone()].split_whitespace();
+    before.into_iter().chain(inside).any(|word| word.eq_ignore_ascii_case("auto"))
 }
 
 fn is_mark(text: &str) -> bool {

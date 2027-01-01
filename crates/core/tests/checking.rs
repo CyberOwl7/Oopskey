@@ -233,3 +233,16 @@ fn store_round_trips_and_keeps_a_broken_file() {
     assert_eq!(std::fs::read_to_string(folder.join("settings.broken.json")).unwrap(), "{oops");
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn knows_that_auto_is_not_only_a_car() {
+    let settings = Settings { unsure_suggestions: true, ..Settings::default() };
+    let mut checker = Checker::new(&settings, Layout::Qwertz);
+    for right in [
+        "I am not happy with the auto correct behavior, though.",
+        "The auto correct behavior is odd.",
+        "It asks me despite me checking the auto correct.",
+    ] {
+        assert_eq!(checker.check(right), []);
+    }
+}

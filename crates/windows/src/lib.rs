@@ -4,6 +4,7 @@
 pub mod app;
 mod beckon;
 mod canvas;
+mod keys;
 mod overlay;
 mod popup;
 pub mod reader;

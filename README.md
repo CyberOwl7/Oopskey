@@ -20,7 +20,7 @@ Start Oopskey. It has no window, only an icon in the tray. Mistakes in the text 
 
 - Rest the mouse on an underline to see suggestions, and click one to apply it.
 - Or press **Ctrl+Alt+O** to open the mistake nearest the caret, then a number key to pick. Press it again for the mistake before that one, or Esc to close.
-- To have mistakes corrected while you type, click the tray icon and turn on "Correct mistakes automatically". It is off at first. It changes only what is certainly wrong and was just typed, when you pause for a moment. Ctrl+Z takes a correction back, and then that word stays as you wrote it. Everything else is still underlined.
+- To have mistakes corrected while you type, click the tray icon and turn on "Correct mistakes automatically". It is off at first. It changes only what is certainly wrong and was just typed, in the gaps between your keys. Ctrl+Z takes a correction back, and then that word stays as you wrote it. Everything else is still underlined.
 - Click the tray icon to pause, to leave one app alone, to turn German or English off, to see unsure suggestions too, to edit your dictionary, or to start Oopskey with Windows.
 
 If you use [Beckon](https://github.com/CyberOwl7/Beckon), Oopskey pauses by itself while a game that Beckon recognizes is in front: it reads, marks and corrects nothing there. It goes on as soon as you switch to another window. "Pause in games" in the tray menu turns this off. The entry is only there while Beckon runs, and Oopskey works the same without it. The two talk through a window message on your PC, never over a network.
@@ -40,7 +40,7 @@ Windows does not let a normal program read the windows of a program that runs as
 
 ## Privacy
 
-Oopskey reads the focused field through UI Automation, the Windows interface for screen readers. It does not record keystrokes, and it keeps the text only in memory. The build fails if the program links any Windows networking library.
+Oopskey reads the focused field through UI Automation, the Windows interface for screen readers. It does not record keystrokes, and it keeps the text only in memory. While "Correct mistakes automatically" is on, it also counts how many keys are pressed, to know whether a field already shows all of them. It does not keep which ones. The build fails if the program links any Windows networking library.
 
 It saves three files in `%APPDATA%\Oopskey`: `settings.json`, `dictionary.txt` (your words) and `ignored.txt` (what you chose to ignore).
 

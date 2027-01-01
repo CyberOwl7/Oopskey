@@ -15,6 +15,7 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::{BSTR, Interface, Result};
 
+use crate::keys::OWN;
 use crate::system;
 
 /// Longest stretch of text checked at once, in UTF-16 units. Visible text is far shorter.
@@ -302,7 +303,7 @@ unsafe fn accepts_typing(element: &IUIAutomationElement, document: &Range) -> bo
     }
 }
 
-/// One range from the first visible paragraph to the last visible text.
+/// One range from the first visible paragraph to the last one.
 unsafe fn visible_range(pattern: &IUIAutomationTextPattern) -> Option<Range> {
     let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
     unsafe {
@@ -319,6 +320,13 @@ unsafe fn visible_range(pattern: &IUIAutomationTextPattern) -> Option<Range> {
             && paragraph.CompareEndpoints(start, &whole, start).is_ok_and(|d| d < 0)
         {
             let _ = whole.MoveEndpointByRange(start, &paragraph, start);
+        }
+        // The same at the end. Rich text boxes also leave out the line that was just begun.
+        if let Ok(paragraph) = last.Clone()
+            && paragraph.ExpandToEnclosingUnit(TextUnit_Paragraph).is_ok()
+            && paragraph.CompareEndpoints(end, &whole, end).is_ok_and(|d| d > 0)
+        {
+            let _ = whole.MoveEndpointByRange(end, &paragraph, end);
         }
         Some(whole)
     }
@@ -491,7 +499,7 @@ fn key(vk: VIRTUAL_KEY, unit: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
-            ki: KEYBDINPUT { wVk: vk, wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+            ki: KEYBDINPUT { wVk: vk, wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: OWN },
         },
     }
 }

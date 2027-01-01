@@ -64,11 +64,6 @@ pub fn holds_modifier() -> bool {
         .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
 }
 
-/// Whether any key is held right now. It doesn't matter which one.
-pub fn holds_key() -> bool {
-    (8..255).any(|key| unsafe { GetAsyncKeyState(key) } < 0)
-}
-
 /// The rich text box that has the focus, such as the one in Notepad.
 fn rich_text_box() -> Option<HWND> {
     unsafe {

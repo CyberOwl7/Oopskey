@@ -45,6 +45,9 @@ fn corrects_what_was_just_typed() {
         ("Please bare with me for a moment. ", "Please bear with me for a moment. "),
         ("I could of done that. ", "I could have done that. "),
         ("We percieve it ", "We perceive it "),
+        ("Maybe tommorow is better. ", "Maybe tomorrow is better. "),
+        ("It looks wierd to me ", "It looks weird to me "),
+        ("Das ist ein bischen viel ", "Das ist ein bisschen viel "),
         ("We definately need it ", "We definitely need it "),
         ("Das ist nähmlich so ", "Das ist nämlich so "),
         ("I recieved it and\u{a0}", "I received it and\u{a0}"),
@@ -54,6 +57,17 @@ fn corrects_what_was_just_typed() {
     ] {
         assert_eq!(Field::new("").type_in(typed), right);
     }
+}
+
+#[test]
+fn a_mark_finishes_the_last_word_after_a_rest() {
+    let mut field = Field::new("");
+    field.type_in("They did it automaticaly.");
+    let next = |field: &mut Field, rests| {
+        field.auto.next(&mut field.checker, field.text.chars().count(), rests)
+    };
+    assert_eq!(next(&mut field, false), None);
+    assert_eq!(next(&mut field, true).unwrap().right, "automatically");
 }
 
 #[test]
