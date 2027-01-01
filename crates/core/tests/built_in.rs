@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use oopskey_core::built_in::{Before, apply, profiles};
+use oopskey_core::built_in::{Before, Left, apply, profiles};
 
 struct Pc(PathBuf);
 
@@ -24,7 +24,7 @@ impl Pc {
         fs::read_to_string(self.0.join(path)).unwrap()
     }
 
-    fn apply(&self, off: bool, before: &mut Before, runs: bool) -> Vec<String> {
+    fn apply(&self, off: bool, before: &mut Before, runs: bool) -> Left {
         let found = profiles(&self.0.join("Roaming"), &self.0.join("Local"));
         apply(off, &found, before, |_| runs, |_| true)
     }
@@ -48,6 +48,8 @@ fn finds_programs_and_only_those() {
         "Roaming/Microsoft/Teams",
         "Local/Microsoft/Edge/User Data",
         "Local/Vivaldi/User Data",
+        "Local/Claude-Data/claude_pzs8sxrjxfjjc",
+        "Local/Viewer/EBWebView",
         "Local/Packages/Store_1/LocalCache/Roaming/Notes",
     ] {
         pc.put(&format!("{data}/Local State"), "{}");
@@ -58,14 +60,20 @@ fn finds_programs_and_only_those() {
     pc.put(EDGE, "{}");
     pc.put("Local/Vivaldi/User Data/Profile 1/Preferences", "{}");
     pc.put("Local/Packages/Store_1/LocalCache/Roaming/Notes/Preferences", "{}");
+    pc.put("Local/Claude-Data/claude_pzs8sxrjxfjjc/Preferences", "{}");
     pc.put(FIREFOX, "");
+    // Edge inside of another program.
+    pc.put("Local/Viewer/EBWebView/Default/Preferences", "{}");
     // Not Chromium, just a file with the same name.
     pc.put("Roaming/Other/Preferences", "{}");
     let found = profiles(&pc.0.join("Roaming"), &pc.0.join("Local"));
     let names: Vec<&str> = found.iter().map(|p| p.program.as_str()).collect();
-    assert_eq!(names, ["Claude", "Claude", "Teams", "Firefox", "Notes", "Edge", "Vivaldi"]);
+    assert_eq!(
+        names,
+        ["Claude", "Claude", "Teams", "Firefox", "Notes", "Claude", "Edge", "Vivaldi"]
+    );
     assert!(found.iter().all(|p| p.file.is_file()));
-    assert_eq!(found[5].lock, pc.0.join("Local/Microsoft/Edge/User Data/lockfile"));
+    assert_eq!(found[6].lock, pc.0.join("Local/Microsoft/Edge/User Data/lockfile"));
 }
 
 #[test]
@@ -80,7 +88,7 @@ fn turns_off_and_puts_back() {
     pc.put(FIREFOX, firefox);
 
     let mut before = Before::default();
-    assert!(pc.apply(true, &mut before, false).is_empty());
+    assert_eq!(pc.apply(true, &mut before, false), Left::default());
     assert_eq!(
         pc.get(CLAUDE),
         r#"{"browser":{"enable_spellchecking":false},"spellcheck":{"dictionaries":["de"]}}"#
@@ -90,10 +98,10 @@ fn turns_off_and_puts_back() {
     // What was there before has to survive a restart, and a second look changes nothing.
     let saved = serde_json::to_string(&before).unwrap();
     let mut before: Before = serde_json::from_str(&saved).unwrap();
-    assert!(pc.apply(true, &mut before, false).is_empty());
+    assert_eq!(pc.apply(true, &mut before, false), Left::default());
     assert_eq!(serde_json::to_string(&before).unwrap(), saved);
 
-    assert!(pc.apply(false, &mut before, false).is_empty());
+    assert_eq!(pc.apply(false, &mut before, false), Left::default());
     assert!(before.is_empty());
     assert_eq!(pc.get(CLAUDE), r#"{"browser":{},"spellcheck":{"dictionaries":["de"]}}"#);
     assert_eq!(pc.get(EDGE), edge);
@@ -106,14 +114,52 @@ fn waits_for_programs_that_run() {
     pc.put("Roaming/Claude/Local State", "{}");
     pc.put(CLAUDE, "{}");
     let mut before = Before::default();
-    assert_eq!(pc.apply(true, &mut before, true), ["Claude"]);
+    assert_eq!(pc.apply(true, &mut before, true).open, ["Claude"]);
     assert_eq!(pc.get(CLAUDE), "{}");
     assert!(before.is_empty());
     pc.apply(true, &mut before, false);
     // Off already, so there is nothing to wait for, until it has to come back.
-    assert!(pc.apply(true, &mut before, true).is_empty());
-    assert_eq!(pc.apply(false, &mut before, true), ["Claude"]);
+    assert_eq!(pc.apply(true, &mut before, true), Left::default());
+    assert_eq!(pc.apply(false, &mut before, true).open, ["Claude"]);
     assert!(!before.is_empty());
+}
+
+#[test]
+fn names_programs_that_turn_it_on_again() {
+    let pc = Pc::new("again");
+    let on = r#"{"browser":{"enable_spellchecking":true}}"#;
+    pc.put("Roaming/discord/Local State", "{}");
+    pc.put("Roaming/discord/Preferences", on);
+    let mut before = Before::default();
+    assert_eq!(pc.apply(true, &mut before, true).open, ["Discord"]);
+    pc.apply(true, &mut before, false);
+    // Discord starts and puts its own choice back.
+    pc.put("Roaming/discord/Preferences", on);
+    let left = pc.apply(true, &mut before, true);
+    assert!(left.open.is_empty());
+    assert_eq!(left.stubborn, ["Discord"]);
+}
+
+#[test]
+fn turns_off_the_choice_that_signal_keeps_itself() {
+    let pc = Pc::new("signal");
+    let own = r#"{"localeOverride":null,"spell-check":true,"theme-setting":"dark"}"#;
+    pc.put("Roaming/Signal/Local State", "{}");
+    // Signal turns this on at every start, and doesn't go by it.
+    let chromium = r#"{"browser":{"enable_spellchecking":true}}"#;
+    pc.put("Roaming/Signal/Preferences", chromium);
+    pc.put("Roaming/Signal/ephemeral.json", own);
+    let mut before = Before::default();
+    pc.apply(true, &mut before, false);
+    assert_eq!(
+        pc.get("Roaming/Signal/ephemeral.json"),
+        own.replace("check\":true", "check\":false")
+    );
+    assert_eq!(pc.get("Roaming/Signal/Preferences"), chromium);
+    assert_eq!(pc.apply(true, &mut before, true), Left::default());
+    pc.apply(false, &mut before, false);
+    assert_eq!(pc.get("Roaming/Signal/ephemeral.json"), own);
+    assert!(before.is_empty());
 }
 
 #[test]

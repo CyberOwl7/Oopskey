@@ -27,7 +27,7 @@ Start Oopskey. It works from an icon in the tray, and its settings are behind th
 Windows, browsers and many apps have a spellcheck of their own, which marks the same mistakes again. **Turn off built-in spellcheck** in the settings switches these off, and back to how they were when you turn it off again:
 
 - Windows: "Autocorrect misspelled words" and "Highlight misspelled words" under Typing.
-- Chrome, Edge and other Chromium browsers, Firefox, and apps made with Electron, such as Claude, Discord or Slack. They only take the change while they are closed, so the settings name those that you still have to quit, also from the tray, and open again.
+- Chrome, Edge and other Chromium browsers, Firefox, and apps made with Electron, such as Claude, Discord or Slack. They only take the change while they are closed, so the settings name those that you still have to quit, also from the tray, and open again. Discord turns its spellcheck on again at every start. The settings tell you when a program does that, and it can only be turned off there.
 
 Not covered: Word and Outlook, the new Notepad, and web pages or apps with a checker of their own, such as Google Docs. Turn it off there yourself.
 

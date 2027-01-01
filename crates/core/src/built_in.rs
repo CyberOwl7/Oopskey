@@ -31,7 +31,18 @@ impl Before {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Chromium,
+    /// Signal goes by a choice of its own, and turns the one of Chromium on at every start.
+    Signal,
     Firefox,
+}
+
+/// The programs whose spellcheck is not as wanted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Left {
+    /// They have to close first.
+    pub open: Vec<String>,
+    /// They turned it on again when they started, as Discord does.
+    pub stubborn: Vec<String>,
 }
 
 /// One profile of one program.
@@ -57,6 +68,11 @@ fn name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
+fn capitalized(name: &str) -> String {
+    let mut letters = name.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
 /// Finds every profile in the two folders where programs keep their data.
 pub fn profiles(roaming: &Path, local: &Path) -> Vec<Profile> {
     let mut found = Vec::new();
@@ -78,6 +94,10 @@ pub fn profiles(roaming: &Path, local: &Path) -> Vec<Profile> {
         chromium(&folder.join("User Data"), &name(&folder), &mut found);
         for inner in folders(&folder) {
             chromium(&inner.join("User Data"), &name(&inner), &mut found);
+            // The Claude app: "Claude-Data\claude_pzs8sxrjxfjjc", named after its package.
+            if let Some((program, _)) = name(&inner).split_once('_') {
+                chromium(&inner, program, &mut found);
+            }
         }
     }
     found
@@ -88,12 +108,18 @@ fn chromium(data: &Path, program: &str, found: &mut Vec<Profile>) -> bool {
     if !data.join("Local State").is_file() {
         return false;
     }
+    let program = capitalized(program);
+    let own = data.join("ephemeral.json");
+    if fs::read_to_string(&own).is_ok_and(|text| text.contains(SIGNAL)) {
+        found.push(Profile { program, file: own, lock: data.join("lockfile"), kind: Kind::Signal });
+        return true;
+    }
     let places = std::iter::once(data.to_owned())
         .chain(folders(data))
         .chain(folders(&data.join("Partitions")));
     for file in places.map(|place| place.join("Preferences")).filter(|file| file.is_file()) {
         found.push(Profile {
-            program: program.to_owned(),
+            program: program.clone(),
             file,
             lock: data.join("lockfile"),
             kind: Kind::Chromium,
@@ -116,6 +142,7 @@ fn firefox(roaming: &Path, found: &mut Vec<Profile>) {
     }
 }
 
+const SIGNAL: &str = "\"spell-check\"";
 const FIREFOX: &str = "user_pref(\"layout.spellcheckDefault\",";
 
 impl Profile {
@@ -130,6 +157,11 @@ impl Profile {
                 let browser: BTreeMap<String, &RawValue> =
                     serde_json::from_str(browser.get()).ok()?;
                 let value = browser.get("enable_spellchecking").map(|v| v.get());
+                Some(value.and_then(|v| v.parse::<bool>().ok()).map(i64::from))
+            }
+            Kind::Signal => {
+                let all: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
+                let value = all.get(SIGNAL.trim_matches('"')).map(|v| v.get());
                 Some(value.and_then(|v| v.parse::<bool>().ok()).map(i64::from))
             }
             Kind::Firefox => {
@@ -161,6 +193,20 @@ impl Profile {
                 all.insert("browser".to_owned(), serde_json::value::to_raw_value(&browser).ok()?);
                 serde_json::to_string(&all).ok()
             }
+            Kind::Signal => {
+                let mut all: BTreeMap<String, Box<RawValue>> = serde_json::from_str(text).ok()?;
+                let key = SIGNAL.trim_matches('"').to_owned();
+                match value {
+                    Some(value) => {
+                        let value = RawValue::from_string((value != 0).to_string()).ok()?;
+                        all.insert(key, value);
+                    }
+                    None => {
+                        all.remove(&key);
+                    }
+                }
+                serde_json::to_string(&all).ok()
+            }
             Kind::Firefox => {
                 let keep = |line: &&str| !line.trim().starts_with(FIREFOX);
                 let mut new: String = text.split_inclusive('\n').filter(keep).collect();
@@ -181,16 +227,15 @@ impl Profile {
 }
 
 /// Turns the spellcheck of these programs off, or back to how it was. `remember` has to save what
-/// it gets before anything changes, and says whether it could. Returns the programs that have to
-/// close first.
+/// it gets before anything changes, and says whether it could.
 pub fn apply(
     off: bool,
     profiles: &[Profile],
     before: &mut Before,
     is_running: impl Fn(&Path) -> bool,
     mut remember: impl FnMut(&Before) -> bool,
-) -> Vec<String> {
-    let mut waiting = Vec::new();
+) -> Left {
+    let mut left = Left::default();
     for profile in profiles {
         let known = before.files.get(&profile.file).copied();
         if !off && known.is_none() {
@@ -207,7 +252,8 @@ pub fn apply(
         }
         // A program that runs still has the old choice in memory, whatever the file says.
         if is_running(&profile.lock) {
-            waiting.push(profile.program.clone());
+            let list = if off && known.is_some() { &mut left.stubborn } else { &mut left.open };
+            list.push(profile.program.clone());
             continue;
         }
         if off {
@@ -233,7 +279,10 @@ pub fn apply(
             remember(before);
         }
     }
-    waiting.sort();
-    waiting.dedup();
-    waiting
+    for list in [&mut left.open, &mut left.stubborn] {
+        list.sort();
+        list.dedup();
+    }
+    left.stubborn.retain(|program| !left.open.contains(program));
+    left
 }
