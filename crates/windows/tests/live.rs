@@ -912,6 +912,23 @@ fn corrects_searches_in_the_address_bar() {
     }
 }
 
+/// Going back over several words while somebody types gets in their way. It waits until they pause.
+#[test]
+fn goes_far_back_only_in_a_pause() {
+    let _app = run_app("far", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let text = || reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+    let _browser = Browser::open("far", "<textarea id=t spellcheck=false></textarea>");
+    wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
+    std::thread::sleep(Duration::from_millis(4000));
+    type_by_hand("it are not correcting this ", &[90, 120, 70]);
+    type_by_hand("because we go on with teh text ", &[90, 120, 70]);
+    let early = text();
+    assert!(early.starts_with("it are not correcting this because"), "{early:?}");
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(text(), "it is not correcting this because we go on with the text");
+}
+
 /// Some mistakes only show once the sentence is finished, and the first words are far back by then.
 #[test]
 fn corrects_grammar_after_a_sentence() {

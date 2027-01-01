@@ -38,6 +38,11 @@ impl Correction {
         self.start + self.wrong.chars().count()
     }
 
+    /// How many characters before the caret have to be typed again.
+    pub fn length(&self) -> usize {
+        self.wrong.chars().count() - self.kept() + self.behind
+    }
+
     /// How many letters at the start are right already. They need not be typed again.
     pub fn kept(&self) -> usize {
         self.wrong

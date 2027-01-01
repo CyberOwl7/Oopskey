@@ -48,6 +48,11 @@ const AWAY: Duration = Duration::from_secs(3);
 const MOST_FAILURES: usize = 3;
 /// How long an answer about the window in front counts. A game may go full screen later.
 const GAME_CHECK: Duration = Duration::from_secs(2);
+/// How much may be typed again while somebody goes on typing. More than that is seen, and the next keys
+/// would have to wait for it.
+const MOST_IN_FLOW: usize = 12;
+/// After this long without a key, there is time for corrections that are further back.
+const LULL: Duration = Duration::from_millis(600);
 /// How long an app may take to show a correction.
 const ARRIVAL: Duration = PATIENCE;
 
@@ -308,6 +313,9 @@ impl Watcher {
         // From here on, it only counts if the space bar was pressed again.
         system::has_space_arrived();
         self.prepared = self.auto.after_space(&mut self.checker, caret).and_then(|correction| {
+            if correction.length() > MOST_IN_FLOW {
+                return None;
+            }
             let field = field.after_space(caret, &correction)?;
             Some(Prepared { pressed, field, correction, looked: self.looked })
         });
@@ -499,6 +507,9 @@ impl Watcher {
         };
         if system::holds_modifier() {
             return;
+        }
+        if correction.length() > MOST_IN_FLOW && !self.no_key_since_look(LULL) {
+            return self.prepare(field, caret);
         }
         // What is typed from here on comes after the correction, so there is no need for a pause.
         let hold = Hold::start();
