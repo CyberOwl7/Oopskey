@@ -451,7 +451,7 @@ fn facts(settings: &Settings, store: &Store, paused: bool, built_in: &BuiltIn) -
         ignored: store.ignored(),
         startup: system::starts_with_windows(),
         beckon: beckon::state(),
-        waiting: built_in.waiting(),
+        left: built_in.left(),
         folder: store.folder().display().to_string(),
     }
 }

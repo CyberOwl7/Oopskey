@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use oopskey_core::Store;
-use oopskey_core::built_in::{self, Before, Profile};
+use oopskey_core::built_in::{self, Before, Left, Profile};
 use windows::Win32::System::Registry::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -24,26 +24,26 @@ const LATER: Duration = Duration::from_secs(60);
 
 pub struct BuiltIn {
     wanted: Sender<bool>,
-    waiting: Arc<Mutex<Vec<String>>>,
+    left: Arc<Mutex<Left>>,
 }
 
 impl BuiltIn {
-    /// `notify` is called when other programs are being waited for than before.
+    /// `notify` is called when other programs are left than before.
     pub fn start(store: Store, off: bool, notify: impl Fn() + Send + 'static) -> Self {
         let (wanted, inbox) = channel();
-        let waiting = Arc::new(Mutex::new(Vec::new()));
-        let shared = waiting.clone();
+        let left = Arc::new(Mutex::new(Left::default()));
+        let shared = left.clone();
         std::thread::spawn(move || run(&store, off, &inbox, &shared, notify));
-        Self { wanted, waiting }
+        Self { wanted, left }
     }
 
     pub fn turn_off(&self, off: bool) {
         let _ = self.wanted.send(off);
     }
 
-    /// The programs that have to close before the change can reach them.
-    pub fn waiting(&self) -> Vec<String> {
-        self.waiting.lock().unwrap().clone()
+    /// The programs that the change hasn't reached.
+    pub fn left(&self) -> Left {
+        self.left.lock().unwrap().clone()
     }
 }
 
@@ -51,7 +51,7 @@ fn run(
     store: &Store,
     mut off: bool,
     inbox: &Receiver<bool>,
-    shared: &Mutex<Vec<String>>,
+    shared: &Mutex<Left>,
     notify: impl Fn(),
 ) {
     let folder = |name| PathBuf::from(std::env::var_os(name).unwrap_or_default());
@@ -67,14 +67,14 @@ fn run(
             }
             let remember = |before: &Before| store.save_before(before).is_ok();
             apply_to_windows(off, &mut before, remember);
-            let waiting = built_in::apply(off, &profiles, &mut before, is_running, remember);
-            let is_new = *shared.lock().unwrap() != waiting;
+            let left = built_in::apply(off, &profiles, &mut before, is_running, remember);
+            let is_new = *shared.lock().unwrap() != left;
             if is_new {
-                *shared.lock().unwrap() = waiting;
+                *shared.lock().unwrap() = left;
                 notify();
             }
         }
-        let is_waiting = !shared.lock().unwrap().is_empty();
+        let is_waiting = *shared.lock().unwrap() != Left::default();
         let next = match (is_waiting, off || !before.is_empty()) {
             (true, _) => inbox.recv_timeout(SOON),
             (false, true) => inbox.recv_timeout(LATER),

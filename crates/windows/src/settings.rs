@@ -1,6 +1,7 @@
 //! The settings window, laid out like Beckon's: pages on the left, one row per setting on the
 //! right. Every change counts at once. What a change does is up to `app`.
 
+use oopskey_core::built_in::Left;
 use oopskey_core::{Look, Settings, Shortcut};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -68,8 +69,8 @@ pub struct Facts {
     pub ignored: Vec<String>,
     pub startup: bool,
     pub beckon: Answer,
-    /// Programs whose own spellcheck can only change once they close.
-    pub waiting: Vec<String>,
+    /// Programs whose own spellcheck is not as wanted.
+    pub left: Left,
     pub folder: String,
 }
 
@@ -228,7 +229,7 @@ impl SettingsWindow {
             None => "Opens the suggestions for the mistake closest to where you type",
         };
         let off = settings.turn_off_built_in;
-        let about_built_in = match facts.waiting.as_slice() {
+        let about_built_in = match facts.left.open.as_slice() {
             [] => "In Windows, browsers and apps with their own, so that nothing is marked twice"
                 .to_owned(),
             names => {
@@ -237,7 +238,7 @@ impl SettingsWindow {
                 format!("{state} in {} until you quit and reopen {them}", list(names))
             }
         };
-        vec![
+        let mut rows = vec![
             row(
                 "Check my typing",
                 "Underlines mistakes wherever you type. Turned off, it comes back with the next start",
@@ -267,7 +268,15 @@ impl SettingsWindow {
                 &about_built_in,
                 Control::Switch(off, Act::BuiltIn),
             ),
-        ]
+        ];
+        if !facts.left.stubborn.is_empty() {
+            rows.push(row(
+                &format!("Turned on again by {}", list(&facts.left.stubborn)),
+                "Turn it off there, in the settings or with a right-click where you type",
+                Control::None,
+            ));
+        }
+        rows
     }
 
     fn scale(&self) -> f32 {
