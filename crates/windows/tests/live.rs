@@ -117,7 +117,15 @@ fn tap(key: VIRTUAL_KEY) {
 fn press(keys: &[VIRTUAL_KEY]) {
     let event = |key: VIRTUAL_KEY, flags| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } },
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                // Like a real keyboard says it.
+                wScan: unsafe { MapVirtualKeyW(key.0 as u32, MAPVK_VK_TO_VSC) } as u16,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
     };
     let down = keys.iter().map(|&k| event(k, KEYBD_EVENT_FLAGS(0)));
     let up = keys.iter().rev().map(|&k| event(k, KEYEVENTF_KEYUP));
