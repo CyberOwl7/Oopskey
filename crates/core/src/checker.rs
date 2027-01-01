@@ -594,7 +594,19 @@ fn is_misspelling(issue: &Issue, is_sure: bool) -> bool {
         && wrong.len() >= 5
         && wrong.first() == right.first()
         && right.iter().all(|c| c.is_alphabetic())
-        && (is_sure && distance(&wrong, &right) <= 2 || is_clear && distance(&wrong, &right) == 1)
+        && match distance(&wrong, &right) {
+            0 | 1 => is_sure || is_clear,
+            2 => is_sure || is_clear && is_scrambled(&wrong, &right),
+            3 => is_clear && wrong.len() >= 7 && is_scrambled(&wrong, &right),
+            _ => false,
+        }
+}
+
+/// Whether both have the same letters in another order, give or take one, like "anayalze".
+fn is_scrambled(a: &[char], b: &[char]) -> bool {
+    let (mut a, mut b) = (a.to_vec(), b.to_vec());
+    a.retain(|letter| b.iter().position(|other| other == letter).map(|at| b.remove(at)).is_none());
+    a.len() <= 1 && b.len() <= 1
 }
 
 /// How many letters are missing, too much, wrong, or swapped with the next one.
