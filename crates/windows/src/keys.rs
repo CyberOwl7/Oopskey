@@ -23,6 +23,7 @@ struct Counts {
     letters: AtomicUsize,
     spaces: AtomicUsize,
     after_space: AtomicUsize,
+    in_a_row: AtomicUsize,
     backspaces: AtomicUsize,
     others: AtomicUsize,
     /// When the last one was pressed, as `GetTickCount` has it.
@@ -46,6 +47,8 @@ pub struct Pressed {
     pub spaces: usize,
     /// How many keys of any kind came after the last space.
     pub after_space: usize,
+    /// How many letters came one after the other, with no other key since.
+    pub in_a_row: usize,
     /// How often Backspace alone was pressed, which takes one character away.
     pub backspaces: usize,
     /// All that may do anything else, such as the arrows.
@@ -81,6 +84,7 @@ impl Keys {
             letters: self.0.letters.load(Ordering::SeqCst),
             spaces: self.0.spaces.load(Ordering::SeqCst),
             after_space: self.0.after_space.load(Ordering::SeqCst),
+            in_a_row: self.0.in_a_row.load(Ordering::SeqCst),
             backspaces: self.0.backspaces.load(Ordering::SeqCst),
             others: self.0.others.load(Ordering::SeqCst),
         }
@@ -118,6 +122,11 @@ impl Counts {
         };
         self.last.store(unsafe { GetTickCount() }, Ordering::SeqCst);
         counter.fetch_add(1, Ordering::SeqCst);
+        if std::ptr::eq(counter, &self.letters) {
+            self.in_a_row.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.in_a_row.store(0, Ordering::SeqCst);
+        }
         if key.VKey == VK_SPACE.0 && !is_shortcut {
             self.spaces.fetch_add(1, Ordering::SeqCst);
             self.after_space.store(0, Ordering::SeqCst);

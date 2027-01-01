@@ -280,6 +280,7 @@ impl Watcher {
             letters: before.letters + 1,
             spaces: before.spaces + 1,
             after_space: 0,
+            in_a_row: before.in_a_row + 1,
             ..before
         };
         let is_same_window = system::foreground().is_some_and(|(window, _)| window == self.window);
@@ -429,8 +430,9 @@ impl Watcher {
         let before = std::mem::replace(&mut self.counted, pressed);
         let Some((now, then)) = pressed.zip(before) else { return };
         let is_only_letters = now.others == then.others && now.backspaces == then.backspaces;
-        let letters = if is_only_letters { now.letters - then.letters } else { 0 };
-        self.fresh = if is_new { letters } else { self.fresh + letters };
+        // After a shortcut that led here, only what came behind it was typed here.
+        let letters = (now.letters - then.letters).min(now.in_a_row);
+        self.fresh = if is_new || !is_only_letters { letters } else { self.fresh + letters };
     }
 
     /// Whether this is the field from a moment ago. Browsers make a new one of it at times, or have
