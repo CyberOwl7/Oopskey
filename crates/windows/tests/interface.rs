@@ -144,8 +144,8 @@ fn the_tray_menu_works_with_keys() {
     screenshot("5-tray-menu.png");
     keys(menu, &[VK_ESCAPE]);
     gone(w!("OopskeyMenu"));
-    // C goes to the first entry with that letter, and again to the next one.
-    keys(app.menu(), &[VK_C, VK_C, VK_RETURN]);
+    // From the end, because "Check in ..." is only there once a program was in front.
+    keys(app.menu(), &[VK_UP, VK_UP, VK_UP, VK_UP, VK_UP, VK_RETURN]);
     app.saves("\"auto_correct\": true");
     keys(app.menu(), &[VK_UP, VK_RETURN]);
     gone(w!("OopskeyMenu"));
