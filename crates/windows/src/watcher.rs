@@ -270,7 +270,7 @@ impl Watcher {
                 self.types_without_keys |= !is_own && !has_key;
             }
             self.is_checked = false;
-            self.count_typed(&field, is_new);
+            self.count_typed(is_new);
         }
         // This comes first, because looking for everything to mark in a long text takes a while.
         let was_expected = self.expected.is_some();
@@ -301,17 +301,13 @@ impl Watcher {
 
     /// Counts the letters that were surely typed. A busy app shows many letters at once, and the first ones
     /// may be there before the field was looked at for the first time.
-    fn count_typed(&mut self, field: &Field, is_new: bool) {
-        let before = std::mem::replace(&mut self.counted, self.pressed);
-        let Some((caret, (now, then))) = field.caret.zip(self.pressed.zip(before)) else { return };
+    fn count_typed(&mut self, is_new: bool) {
+        // Reading the field can take seconds in a busy app, so the keys are counted again.
+        let pressed = self.keys.as_ref().map(Keys::pressed);
+        let before = std::mem::replace(&mut self.counted, pressed);
+        let Some((now, then)) = pressed.zip(before) else { return };
         let is_only_letters = now.others == then.others && now.backspaces == then.backspaces;
         let letters = if is_only_letters { now.letters - then.letters } else { 0 };
-        if is_new || letters > 12 {
-            eprintln!(
-                "TRACE new={is_new} text={} caret={caret} letters={letters} only={is_only_letters}",
-                field.text.chars().count()
-            );
-        }
         self.fresh = if is_new { letters } else { self.fresh + letters };
     }
 
@@ -377,29 +373,13 @@ impl Watcher {
             }
         }
         let is_wanted = self.settings.auto_correct && !self.is_unsuited;
-        if self.is_unsuited || field.has_selection || field.caret.is_none() {
-            eprintln!(
-                "TRACE unsuited={} selection={} caret={:?}",
-                self.is_unsuited, field.has_selection, field.caret
-            );
-        }
         let Some(caret) = field.caret.filter(|_| is_wanted && !field.has_selection) else {
             return;
         };
-        let shows_all = self.shows_all_that_was_typed(caret);
-        if !shows_all && self.text_changed.elapsed() > LONG_BREATH * 2 {
-            eprintln!(
-                "TRACE behind {:?} {:?} {caret} {}",
-                self.pressed, self.settled, self.types_without_keys
-            );
-        }
-        if !shows_all || !field.is_for_prose() {
+        if !self.shows_all_that_was_typed(caret) || !field.is_for_prose() {
             return;
         }
         let rests = self.text_changed.elapsed() >= REST;
-        if rests && self.text_changed.elapsed() < REST + Duration::from_millis(40) {
-            eprintln!("TRACE rest {}", self.auto.trace());
-        }
         let Some(correction) = self.auto.next(&mut self.checker, caret, rests) else {
             return;
         };
@@ -411,9 +391,7 @@ impl Watcher {
         let pause = if hold.is_some() { Duration::ZERO } else { BREATH };
         let Some((field, correction)) = self.catch_up(field, correction) else { return };
         let is_quiet = || self.no_key_since_look(pause) && !system::holds_modifier();
-        let sent = field.correct(&correction, is_quiet);
-        eprintln!("TRACE correct {correction:?} sent={sent}");
-        if sent {
+        if field.correct(&correction, is_quiet) {
             if let Some((_, place)) = &mut self.settled {
                 let (new, old) =
                     (correction.right.chars().count(), correction.wrong.chars().count());

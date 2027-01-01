@@ -239,10 +239,6 @@ impl AutoCorrect {
         made
     }
 
-    pub fn trace(&self) -> String {
-        format!("{:?} {:?} {:?}", self.text(), self.typed, self.kept)
-    }
-
     /// The text of the field as far as this knows.
     pub fn text(&self) -> String {
         self.text.iter().collect()
