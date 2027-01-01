@@ -230,8 +230,13 @@ impl Engines {
         language_of(&self.engines(languages), text).map(|index| languages[index])
     }
 
-    /// The words that are closest to a misspelled one, best first.
-    pub fn near_words(&self, language: Language, wrong: &str, limit: usize) -> Vec<&'static str> {
+    /// The words that are closest to a misspelled one, best first, and how likely each one is.
+    pub fn near_words(
+        &self,
+        language: Language,
+        wrong: &str,
+        limit: usize,
+    ) -> Vec<(f32, &'static str)> {
         near_words(word_list(language), wrong, limit)
     }
 

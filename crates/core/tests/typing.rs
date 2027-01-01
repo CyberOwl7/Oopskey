@@ -223,3 +223,22 @@ fn corrects_the_same_again_after_everything_was_deleted() {
         }
     }
 }
+
+/// An app takes a moment to show a correction. Until then, nothing was taken back.
+#[test]
+fn notices_when_a_correction_has_arrived() {
+    for (before, after) in [
+        ("teh weather ", "the weather "),
+        ("The weather is greatt. ", "The weather is great. "),
+        ("Hello, thisi s a test. ", "Hello, this is a test. "),
+        ("We saw that they recieved\u{a0}", "We saw that they received "),
+    ] {
+        let mut field = Field::new("");
+        field.put(before);
+        field.auto.typed_before(before.chars().count(), before.chars().count());
+        let found = field.auto.next(&mut field.checker, before.chars().count(), false).unwrap();
+        let made = field.auto.made(found);
+        assert!(!made.is_in(before) && made.is_wrong_in(before), "{before:?}");
+        assert!(made.is_in(after) && !made.is_wrong_in(after), "{after:?}");
+    }
+}

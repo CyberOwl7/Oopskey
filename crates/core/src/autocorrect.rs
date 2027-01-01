@@ -51,8 +51,33 @@ impl Correction {
 /// How to tell whether a correction is in the field: the text around it before and after.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Made {
-    pub before: String,
-    pub after: String,
+    /// Where both start.
+    start: usize,
+    before: String,
+    after: String,
+}
+
+impl Made {
+    /// Whether `text` has the correction. It is not enough that it has a "the" somewhere, as "teh weather"
+    /// does, and "greatt" starts with "great" before it is corrected.
+    pub fn is_in(&self, text: &str) -> bool {
+        let text = with_plain_spaces(text);
+        let (before, after) = (with_plain_spaces(&self.before), with_plain_spaces(&self.after));
+        let place = text.char_indices().nth(self.start).map_or("", |(at, _)| &text[at..]);
+        // The text may have been scrolled.
+        let is_old = before.starts_with(&after) && place.starts_with(&before);
+        place.starts_with(&after) && !is_old || text.contains(&after) && !text.contains(&before)
+    }
+
+    /// Whether `text` still has what was wrong.
+    pub fn is_wrong_in(&self, text: &str) -> bool {
+        with_plain_spaces(text).contains(&with_plain_spaces(&self.before))
+    }
+}
+
+/// Web pages turn spaces into "\u{a0}" and back when something next to them changes.
+fn with_plain_spaces(text: &str) -> String {
+    text.replace('\u{a0}', " ")
 }
 
 #[derive(Default)]
@@ -63,6 +88,8 @@ pub struct AutoCorrect {
     done: Vec<Correction>,
     /// Whether everything was deleted since the last correction. The same words may be typed again then.
     is_restarted: bool,
+    /// How many letters may have been typed since the text was last taken over.
+    letters: usize,
     /// Misspelled words that the person took back, in small letters. They want them like that.
     refused: HashSet<String>,
     /// Where the person took a correction of the grammar back. The same words may be wrong elsewhere.
@@ -92,6 +119,11 @@ impl AutoCorrect {
         } else {
             start..caret
         };
+    }
+
+    /// Notes that this many letters were typed since the text was last taken over.
+    pub fn expect_letters(&mut self, count: usize) {
+        self.letters = count;
     }
 
     /// Takes over what is in the field now. If a correction was just taken back, this is the
@@ -130,12 +162,13 @@ impl AutoCorrect {
             start..new_end
         };
         // All at once, or by typing over all of it.
-        self.is_restarted |= new.len() <= 1 && old_end - start > 1;
+        self.is_restarted |= new.len() <= 1 && old_end > start;
         if new.iter().all(|c| c.is_whitespace()) {
             self.done.clear();
         }
-        // Undo brings back more than one letter at a time.
-        let is_typed = self.is_restarted && new_end - start == 1;
+        // Undo brings back letters that nobody typed.
+        let letters = std::mem::take(&mut self.letters).max(1);
+        let is_typed = self.is_restarted && new_end - start <= letters;
         self.text = new;
         let has = |start: usize, words: &str| {
             let there = self.text.get(start..).unwrap_or_default();
@@ -252,6 +285,7 @@ impl AutoCorrect {
         let context: String =
             self.text[range.start.saturating_sub(CONTEXT)..range.start].iter().collect();
         let made = Made {
+            start: range.start.saturating_sub(CONTEXT),
             before: format!("{context}{}", correction.wrong),
             after: format!("{context}{}", correction.right),
         };

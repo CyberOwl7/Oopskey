@@ -2,11 +2,43 @@
 //! without a question. Whoever opens the menu wants to find the right word, even with two letters wrong.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 /// Words rarer than this are hardly ever meant. From 0 to 8, one more is ten times as often.
 const RAREST: f32 = 2.6;
 /// How much more often a word must be used to make up for one more wrong letter.
 const PER_LETTER: f32 = 2.2;
+/// How many letters a word can have more or less. "Smal" lacks two of "schmal", which is one slip.
+const LONGER: usize = 2;
+/// Letters that stand for one sound, and what people write for them. Mixing them up is one slip.
+const GROUPS: [(&str, &str); 24] = [
+    ("sch", "s"),
+    ("sch", "sh"),
+    ("sch", "ch"),
+    ("sch", "sc"),
+    ("sch", "shc"),
+    ("sch", "hsc"),
+    ("sch", "csh"),
+    ("ch", "c"),
+    ("ch", "h"),
+    ("ck", "k"),
+    ("ck", "c"),
+    ("tz", "z"),
+    ("ie", "i"),
+    ("ph", "f"),
+    ("ph", "p"),
+    ("th", "t"),
+    ("pf", "f"),
+    ("qu", "kw"),
+    ("chs", "x"),
+    ("äu", "eu"),
+    ("ei", "ai"),
+    ("ß", "ss"),
+    ("ng", "n"),
+    ("dt", "t"),
+];
+/// How much that counts, next to a wrong letter.
+const GROUP: f32 = 0.6;
 /// How common words must be to belong to a pair without its space.
 const COMMON: f32 = 6.0;
 
@@ -29,13 +61,14 @@ pub fn common_words(list: &'static str, least: f32) -> HashMap<String, f32> {
     found
 }
 
-/// The words of the list that are closest to `wrong`, best first.
-pub fn near_words(list: &'static str, wrong: &str, limit: usize) -> Vec<&'static str> {
+/// The words of the list that are closest to `wrong`, best first, and how likely each one is. One more
+/// is ten times as likely.
+pub fn near_words(list: &'static str, wrong: &str, limit: usize) -> Vec<(f32, &'static str)> {
     let wrong: Vec<char> = wrong.to_lowercase().chars().collect();
     let most = if wrong.len() < 5 { 1.0 } else { 2.0 };
     let mut found: Vec<(f32, &str)> = offered(list)
         .filter(|&(word, often)| {
-            often >= RAREST && word.chars().count().abs_diff(wrong.len()) <= most as usize
+            often >= RAREST && word.chars().count().abs_diff(wrong.len()) <= LONGER
         })
         .filter_map(|(word, often)| {
             let right: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
@@ -44,7 +77,8 @@ pub fn near_words(list: &'static str, wrong: &str, limit: usize) -> Vec<&'static
         })
         .collect();
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
-    found.into_iter().take(limit).map(|found| found.1).collect()
+    found.truncate(limit);
+    found
 }
 
 /// Pairs of common words that become `wrong` without their space and one letter, like "to be" for
@@ -100,6 +134,18 @@ fn slips(wrong: &[char], right: &[char]) -> f32 {
     let extra = |word: &[char], at: usize| {
         if at > 1 && word[at - 1] == word[at - 2] { 0.5 } else { 1.0 }
     };
+    static LETTERS: LazyLock<Vec<(Vec<char>, Vec<char>)>> = LazyLock::new(|| {
+        GROUPS.iter().map(|(one, other)| (one.chars().collect(), other.chars().collect())).collect()
+    });
+    // Most words have none of them, and there are many words.
+    let has =
+        |word: &[char], part: &[char]| word.windows(part.len()).any(|letters| letters == part);
+    let groups: Vec<&(Vec<char>, Vec<char>)> = LETTERS
+        .iter()
+        .filter(|(one, other)| {
+            has(right, one) && has(wrong, other) || has(wrong, one) && has(right, other)
+        })
+        .collect();
     let mut rows = vec![vec![0.0; right.len() + 1]; wrong.len() + 1];
     for i in 0..=wrong.len() {
         for j in 0..=right.len() {
@@ -115,6 +161,13 @@ fn slips(wrong: &[char], right: &[char]) -> f32 {
             }
             if i > 1 && j > 1 && wrong[i - 1] == right[j - 2] && wrong[i - 2] == right[j - 1] {
                 best = best.min(rows[i - 2][j - 2] + 0.8);
+            }
+            for (one, other) in &groups {
+                for (a, b) in [(one, other), (other, one)] {
+                    if wrong[..i].ends_with(a) && right[..j].ends_with(b) {
+                        best = best.min(rows[i - a.len()][j - b.len()] + GROUP);
+                    }
+                }
             }
             rows[i][j] = best;
         }
@@ -136,6 +189,8 @@ mod tests {
             ("wrod", "word", 0.8),
             ("rebost", "robust", 1.2),
             ("leter", "letter", 0.5),
+            ("swacher", "schwacher", 0.6),
+            ("smal", "schmal", 0.6),
             ("", "ab", 2.0),
         ] {
             assert!((slips(wrong, right) - cost).abs() < 0.01, "{wrong} {right}");

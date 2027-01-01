@@ -272,6 +272,10 @@ fn offers_what_is_two_slips_away() {
     for (text, wrong, right) in [
         ("More efficient, more error rebost,", "rebost", "robust"),
         ("Latest build installed and ready obe used?", "obe", "to be"),
+        ("Heizt nur den Handrücken. Zu swacher Druck.", "swacher", "schwacher"),
+        ("Der Weg ist zu smal für uns.", "smal", "schmal"),
+        ("Das ist ein shwerer Koffer.", "shwerer", "schwerer"),
+        ("Ich habe keinen Plaz mehr.", "Plaz", "Platz"),
     ] {
         let found = checker.check(text);
         let issue = found.iter().find(|issue| issue.text == wrong).expect(wrong);

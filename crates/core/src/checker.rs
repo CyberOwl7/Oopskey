@@ -16,6 +16,8 @@ const LONGEST_LINE: usize = 5000;
 
 /// How many suggestions a misspelled word gets that the engine didn't have.
 const MORE_WORDS: usize = 3;
+/// How much likelier another word must be to be offered first. One is ten times.
+const MUCH_LIKELIER: f32 = 1.0;
 /// How many pairs of words are tried for one without its space.
 const PAIRS_TRIED: usize = 5;
 
@@ -83,7 +85,7 @@ pub struct Checker {
     /// What was found in a line, for the language that the whole text is most likely in.
     cache: HashMap<(Language, String), Vec<Finding>>,
     /// More suggestions for a misspelled word between its neighbors.
-    near: HashMap<String, Vec<String>>,
+    near: HashMap<String, (Vec<String>, bool)>,
     words: HashSet<String>,
     ignored: HashSet<String>,
     /// The last finished sentences that were looked at, and what to correct in them.
@@ -197,19 +199,31 @@ impl Checker {
             if self.near.len() > CACHE_LINES {
                 self.near.clear();
             }
-            let found = self.find_near(language, line, range);
+            let first = issue.fixes.first().map(|fix| fix.replacement.clone());
+            let found = self.find_near(language, line, range, first.as_deref());
             self.near.insert(key.clone(), found);
         }
         let is_new = |more: &&String| {
             issue.fixes.iter().all(|fix| fix.replacement.to_lowercase() != more.to_lowercase())
         };
-        let new: Vec<&String> = self.near[&key].iter().filter(is_new).take(MORE_WORDS).collect();
-        let new =
-            new.into_iter().map(|more| Fix { label: more.clone(), replacement: more.clone() });
-        issue.fixes.extend(new);
+        let (words, is_better) = &self.near[&key];
+        let new: Vec<&String> = words.iter().filter(is_new).take(MORE_WORDS).collect();
+        let fix = |more: &String| Fix { label: more.clone(), replacement: more.clone() };
+        let new: Vec<Fix> = new.into_iter().map(fix).collect();
+        // The best one goes first, or is at least among the first few.
+        let at = if *is_better { 0 } else { issue.fixes.len() };
+        issue.fixes.splice(at..at, new);
     }
 
-    fn find_near(&self, language: Language, line: &str, range: Range<usize>) -> Vec<String> {
+    /// Words for the misspelled one at `range`, and whether they are much likelier than the `first` one
+    /// that is offered so far.
+    fn find_near(
+        &self,
+        language: Language,
+        line: &str,
+        range: Range<usize>,
+        first: Option<&str>,
+    ) -> (Vec<String>, bool) {
         let mut languages = self.languages.clone();
         languages.sort_by_key(|l| *l != language);
         let language = self.engines.language_of(&languages, &line[..range.end]).unwrap_or(language);
@@ -226,11 +240,24 @@ impl Checker {
         let pairs = self.engines.near_pairs(language, wrong);
         let pair = pairs.into_iter().take(PAIRS_TRIED).find(fits);
         let words = self.engines.near_words(language, wrong, 2 * MORE_WORDS);
-        pair.as_deref()
+        let share = |wanted: &str| {
+            let found = words.iter().find(|word| word.1.to_lowercase() == wanted.to_lowercase());
+            found.map(|word| word.0)
+        };
+        let least = words.last().map_or(0.0, |word| word.0);
+        let is_better = pair.is_none()
+            && first.is_some_and(|first| {
+                words
+                    .first()
+                    .is_some_and(|best| best.0 > share(first).unwrap_or(least) + MUCH_LIKELIER)
+            });
+        let found = pair
+            .as_deref()
             .into_iter()
-            .chain(words)
+            .chain(words.iter().map(|word| word.1))
             .map(|word| if has_capital { capitalized(word) } else { word.to_owned() })
-            .collect()
+            .collect();
+        (found, is_better)
     }
 
     /// What to correct without asking in a line that is still being typed. It ends with the space or
