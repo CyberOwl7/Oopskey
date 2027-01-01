@@ -188,11 +188,13 @@ impl Checker {
             let found = self.find_near(language, line, range);
             self.near.insert(key.clone(), found);
         }
-        for more in &self.near[&key] {
-            if issue.fixes.iter().all(|fix| fix.replacement.to_lowercase() != more.to_lowercase()) {
-                issue.fixes.push(Fix { label: more.clone(), replacement: more.clone() });
-            }
-        }
+        let is_new = |more: &&String| {
+            issue.fixes.iter().all(|fix| fix.replacement.to_lowercase() != more.to_lowercase())
+        };
+        let new: Vec<&String> = self.near[&key].iter().filter(is_new).take(MORE_WORDS).collect();
+        let new =
+            new.into_iter().map(|more| Fix { label: more.clone(), replacement: more.clone() });
+        issue.fixes.extend(new);
     }
 
     fn find_near(&self, language: Language, line: &str, range: Range<usize>) -> Vec<String> {
@@ -211,7 +213,7 @@ impl Checker {
         };
         let pairs = self.engines.near_pairs(language, wrong);
         let pair = pairs.into_iter().take(PAIRS_TRIED).find(fits);
-        let words = self.engines.near_words(language, wrong, MORE_WORDS);
+        let words = self.engines.near_words(language, wrong, 2 * MORE_WORDS);
         pair.as_deref()
             .into_iter()
             .chain(words)
