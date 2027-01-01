@@ -145,7 +145,9 @@ fn turns_off_the_choice_that_signal_keeps_itself() {
     let pc = Pc::new("signal");
     let own = r#"{"localeOverride":null,"spell-check":true,"theme-setting":"dark"}"#;
     pc.put("Roaming/Signal/Local State", "{}");
-    pc.put("Roaming/Signal/Preferences", r#"{"browser":{"enable_spellchecking":true}}"#);
+    // Signal turns this on at every start, and doesn't go by it.
+    let chromium = r#"{"browser":{"enable_spellchecking":true}}"#;
+    pc.put("Roaming/Signal/Preferences", chromium);
     pc.put("Roaming/Signal/ephemeral.json", own);
     let mut before = Before::default();
     pc.apply(true, &mut before, false);
@@ -153,7 +155,8 @@ fn turns_off_the_choice_that_signal_keeps_itself() {
         pc.get("Roaming/Signal/ephemeral.json"),
         own.replace("check\":true", "check\":false")
     );
-    assert!(pc.get("Roaming/Signal/Preferences").contains("false"));
+    assert_eq!(pc.get("Roaming/Signal/Preferences"), chromium);
+    assert_eq!(pc.apply(true, &mut before, true), Left::default());
     pc.apply(false, &mut before, false);
     assert_eq!(pc.get("Roaming/Signal/ephemeral.json"), own);
     assert!(before.is_empty());

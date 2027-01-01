@@ -31,7 +31,7 @@ impl Before {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Chromium,
-    /// Signal's own choice. At each start, Signal hands it on to Chromium.
+    /// Signal goes by a choice of its own, and turns the one of Chromium on at every start.
     Signal,
     Firefox,
 }
@@ -109,6 +109,11 @@ fn chromium(data: &Path, program: &str, found: &mut Vec<Profile>) -> bool {
         return false;
     }
     let program = capitalized(program);
+    let own = data.join("ephemeral.json");
+    if fs::read_to_string(&own).is_ok_and(|text| text.contains(SIGNAL)) {
+        found.push(Profile { program, file: own, lock: data.join("lockfile"), kind: Kind::Signal });
+        return true;
+    }
     let places = std::iter::once(data.to_owned())
         .chain(folders(data))
         .chain(folders(&data.join("Partitions")));
@@ -119,10 +124,6 @@ fn chromium(data: &Path, program: &str, found: &mut Vec<Profile>) -> bool {
             lock: data.join("lockfile"),
             kind: Kind::Chromium,
         });
-    }
-    let own = data.join("ephemeral.json");
-    if fs::read_to_string(&own).is_ok_and(|text| text.contains(SIGNAL)) {
-        found.push(Profile { program, file: own, lock: data.join("lockfile"), kind: Kind::Signal });
     }
     true
 }
