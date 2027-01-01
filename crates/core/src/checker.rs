@@ -76,6 +76,8 @@ pub struct Checker {
     cache: HashMap<(Language, String), Vec<Finding>>,
     words: HashSet<String>,
     ignored: HashSet<String>,
+    /// The last finished sentences that were looked at, and what to correct in them.
+    finished: (String, Vec<Issue>),
 }
 
 impl Checker {
@@ -87,6 +89,7 @@ impl Checker {
             cache: HashMap::new(),
             words: HashSet::new(),
             ignored: HashSet::new(),
+            finished: Default::default(),
         };
         checker.configure(settings);
         checker
@@ -98,6 +101,7 @@ impl Checker {
         self.languages.extend(settings.english.then_some(Language::English));
         self.show_unsure = settings.unsure_suggestions;
         self.cache.clear();
+        self.finished = Default::default();
     }
 
     pub fn set_words(&mut self, words: Vec<String>) {
@@ -106,6 +110,7 @@ impl Checker {
             self.engines.learn(&words);
             self.words = normal;
             self.cache.clear();
+            self.finished = Default::default();
         }
     }
 
@@ -160,7 +165,7 @@ impl Checker {
         };
         let mut languages = self.languages.clone();
         languages.sort_by_key(|l| *l != language);
-        let mut certain = self.engines.mend(&languages, line);
+        let mut certain = self.engines.mend(&languages, line, false);
         certain.extend(self.engines.sure_spellings(&languages, line));
         let is_english = self.language_of_line(&languages, line) == Language::English;
         let last_word = line.trim_end().rfind(char::is_whitespace).unwrap_or(0);
@@ -198,6 +203,66 @@ impl Checker {
                 && !self.is_accepted(issue)
         });
         found.map(|found| found.issue).collect()
+    }
+
+    /// What to correct without asking in a line that ends with a finished sentence. All of its
+    /// grammar can be judged now, unlike while it was typed.
+    pub(crate) fn sentence_issues(&mut self, line: &str) -> Vec<Issue> {
+        // The line stays the same while the next sentence is typed.
+        if self.finished.0 != line {
+            self.finished = (line.to_owned(), self.find_sentence_issues(line));
+        }
+        let wanted = self.finished.1.iter().filter(|issue| !self.is_accepted(issue));
+        wanted.cloned().collect()
+    }
+
+    fn find_sentence_issues(&self, line: &str) -> Vec<Issue> {
+        let Some(language) = self.language_of(line).filter(|_| line.len() <= LONGEST_LINE) else {
+            return Vec::new();
+        };
+        let letters: Vec<char> = line.chars().collect();
+        let ends = sentence_ends(&letters);
+        // Of an English word like "pharaoh", the list may only know the one with a capital.
+        let is_german = self.language_of_line(&self.languages, line) == Language::German;
+        let found = self.check_line(language, line).into_iter().filter(|found| {
+            let issue = &found.issue;
+            let Some(fix) = issue.fixes.first() else { return false };
+            let is_capital = issue.text.to_lowercase() == fix.replacement.to_lowercase();
+            (issue.kind == Kind::Grammar && found.is_certain || is_german && is_capital && found.is_sure)
+                && !found.is_line_start
+                // Two spaces may be a habit.
+                && !issue.text.split_whitespace().eq(fix.replacement.split_whitespace())
+                && keeps_marks(&issue.text, &fix.replacement)
+                && if is_capital {
+                    wants_capitals(&letters, &ends, issue.start)
+                } else {
+                    let end = ends.iter().find(|end| **end >= issue.end);
+                    let end = *end.unwrap_or(&letters.len());
+                    let sentence: String = letters[..end].iter().collect();
+                    self.is_clearly_meant(language, &sentence, &issue.text, &fix.replacement)
+                }
+        });
+        found.map(|found| found.issue).collect()
+    }
+
+    /// Whether other words in the last sentence of `text` are likely enough to put them there
+    /// unasked. That takes more than to underline them.
+    fn is_clearly_meant(&self, language: Language, text: &str, wrong: &str, right: &str) -> bool {
+        let (old, new) = (bare_words(wrong), bare_words(right));
+        // A word that is missing or too much has no second opinion.
+        if old == new || old.len() != new.len() {
+            return true;
+        }
+        let mut languages = self.languages.clone();
+        languages.sort_by_key(|l| *l != language);
+        let mended = self.engines.mend(&languages, text, true);
+        let mut changed = old.iter().zip(&new).filter(|(old, new)| old != new);
+        changed.all(|(old, new)| {
+            mended.iter().any(|(range, right)| {
+                let wrong = bare_words(&text[range.clone()]);
+                wrong.iter().zip(&bare_words(right)).any(|pair| pair == (old, new))
+            })
+        })
     }
 
     /// The language that has more of the words. `None` if no language is turned on.
@@ -460,6 +525,66 @@ fn issue(
     });
     let end = start + text.chars().count();
     Issue { start, end, kind, message, fixes: fixes.collect(), text }
+}
+
+/// Words with a period that does not end a sentence, in small letters.
+const ABBREVIATIONS: &[&str] = &[
+    "abs", "approx", "art", "bspw", "bzgl", "bzw", "ca", "dr", "etc", "evtl", "fig", "ggf", "inkl",
+    "jr", "mio", "mr", "mrd", "mrs", "ms", "nr", "prof", "sog", "sr", "st", "str", "tel", "usw",
+    "vgl", "vs", "zzgl",
+];
+
+/// Where the sentences of a line end, behind their last mark. Only what has a space or nothing
+/// behind it is an end, and "..." is often a pause.
+pub(crate) fn sentence_ends(line: &[char]) -> Vec<usize> {
+    let is_mark = |c: &char| matches!(c, '.' | '!' | '?');
+    let is_closing = |c: &char| matches!(c, '"' | '“' | '”' | '\'' | '’' | ')' | '«' | '»');
+    let mut ends = Vec::new();
+    for at in (0..line.len()).filter(|at| is_mark(&line[*at])) {
+        let end = at + 1 + line[at + 1..].iter().take_while(|c| is_closing(c)).count();
+        if line.get(end).is_some_and(|c| !c.is_whitespace()) {
+            continue;
+        }
+        if line[at] == '.' {
+            let start = line[..at].iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1);
+            let word: String = line[start..at].iter().filter(|c| c.is_alphanumeric()).collect();
+            let word = word.to_lowercase();
+            let is_number =
+                !word.is_empty() && word.len() < 3 && word.chars().all(|c| c.is_ascii_digit());
+            // "z. B." and "J. Smith", but not "so do I."
+            let is_letter = word.chars().count() == 1 && word != "i";
+            let has_dots = line[start..at].contains(&'.');
+            if is_number || is_letter || has_dots || ABBREVIATIONS.contains(&word.as_str()) {
+                continue;
+            }
+        }
+        ends.push(end);
+    }
+    ends
+}
+
+/// Whether a small letter at `at` is a slip. Who starts a sentence with one writes everything like
+/// that, and a pause in the middle needs no capital behind it.
+fn wants_capitals(line: &[char], ends: &[usize], at: usize) -> bool {
+    let start = ends.iter().rfind(|end| **end <= at).copied().unwrap_or(0);
+    let first = line[start..].iter().find(|c| c.is_alphabetic());
+    let before = line[..at].iter().rfind(|c| !c.is_whitespace());
+    first.is_some_and(|c| c.is_uppercase()) && !matches!(before, Some('.' | '…'))
+}
+
+/// The words of a text in small letters, without the marks around them.
+fn bare_words(text: &str) -> Vec<String> {
+    let bare = |word: &str| word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    text.split_whitespace().map(bare).filter(|word| !word.is_empty()).collect()
+}
+
+/// Whether all marks that were typed are still there, in the same order, and only commas,
+/// apostrophes and hyphens are new.
+fn keeps_marks(wrong: &str, right: &str) -> bool {
+    let is_mark = |c: &char| !c.is_alphanumeric() && !c.is_whitespace();
+    let mut old = wrong.chars().filter(is_mark).peekable();
+    let is_fine = |c| old.next_if_eq(&c).is_some() || matches!(c, ',' | '\'' | '’' | '-');
+    right.chars().filter(is_mark).all(is_fine) && old.next().is_none()
 }
 
 /// Whether somebody who meant `right` may have typed `wrong`. Rare and foreign words, which the word

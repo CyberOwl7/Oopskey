@@ -690,3 +690,48 @@ fn keeps_keys_in_order_beside_a_keyboard_hook() {
     wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
     try_it("textarea");
 }
+
+/// Some mistakes only show once the sentence is finished, and the first words are far back by then.
+#[test]
+fn corrects_grammar_after_a_sentence() {
+    const SENTENCES: [(&str, &str); 3] = [
+        ("The dog are running. ", "The dog is running."),
+        (
+            "Ich glaube das er morgen mit seinen Eltern in die Stadt kommt. ",
+            "Ich glaube, dass er morgen mit seinen Eltern in die Stadt kommt.",
+        ),
+        // Without a space at the end, a short rest finishes it.
+        ("She drives very careful.", "She drives very carefully."),
+    ];
+    let _app = run_app("sentence", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let text = || reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+    let try_it = |name: &str| {
+        std::thread::sleep(Duration::from_millis(4000));
+        let mut wanted = String::new();
+        for (wrong, right) in SENTENCES {
+            type_with_gaps(wrong, &[130, 60, 170, 110, 90]);
+            wanted = format!("{wanted} {right}").trim_start().to_owned();
+            let start = Instant::now();
+            while text() != wanted && start.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert_eq!(text(), wanted, "in {name}");
+        }
+        // The caret is at the end again.
+        type_with_gaps(" Good", &[100]);
+        std::thread::sleep(Duration::from_millis(1000));
+        assert_eq!(text(), format!("{wanted} Good"), "in {name}");
+    };
+    for (name, class) in [("EDIT", w!("EDIT")), ("RichEdit", w!("RICHEDIT50W"))] {
+        let _host = Host::new(class, multiline(), "");
+        try_it(name);
+    }
+    for (name, tag) in [("area", "textarea"), ("div", "div contenteditable")] {
+        let close = tag.split(' ').next().unwrap();
+        let body = format!("<{tag} id=t spellcheck=false></{close}>");
+        let _browser = Browser::open(&format!("sentence-{name}"), &body);
+        wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
+        try_it(name);
+    }
+}

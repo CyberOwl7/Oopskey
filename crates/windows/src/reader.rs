@@ -258,8 +258,9 @@ impl Field {
     }
 
     /// What was replaced stays selected when it is taken back, and the next key would overwrite it.
-    /// This puts the caret behind it. Does nothing unless exactly `text` is selected.
-    pub fn deselect(&self, text: &str, is_quiet: impl Fn() -> bool) -> bool {
+    /// This puts the caret back to where it was before the `correction`. Does nothing unless exactly
+    /// what was replaced is selected.
+    pub fn deselect(&self, correction: &Correction, is_quiet: impl Fn() -> bool) -> bool {
         let Access::Ranges { pattern, .. } = &self.access else { return false };
         let plain = |text: &str| text.replace('\u{a0}', " ");
         let selected = unsafe {
@@ -268,11 +269,20 @@ impl Field {
                 .and_then(|ranges| ranges.GetElement(0))
                 .and_then(|range| range.GetText(MAX_TEXT))
         };
-        if !selected.is_ok_and(|selected| plain(&string(selected)) == plain(text)) {
+        let Ok(selected) = selected.map(|selected| plain(&string(selected))) else { return false };
+        let length = correction.wrong.chars().count() + correction.behind;
+        let text: String = self.text.chars().skip(correction.start).take(length).collect();
+        // Far behind the caret, only the mistake itself was replaced.
+        let steps = if selected == plain(&text) {
+            0
+        } else if selected == plain(&correction.wrong) {
+            correction.behind
+        } else {
             return false;
-        }
+        };
         let _hold = Hold::start();
-        let keys = press(VK_RIGHT);
+        // The first one only goes to the end of the selection.
+        let keys: Vec<INPUT> = (0..=steps).flat_map(|_| press(VK_RIGHT)).collect();
         is_quiet() && unsafe { SendInput(&keys, size_of::<INPUT>() as i32) } == keys.len() as u32
     }
 

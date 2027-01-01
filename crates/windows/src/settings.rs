@@ -254,7 +254,7 @@ impl SettingsWindow {
             row("Correcting", "", Control::Header),
             row(
                 "Correct mistakes automatically",
-                "Changes what is certainly wrong as you type. Ctrl+Z takes a correction back",
+                "Fixes words as you type and grammar after each sentence. Ctrl+Z takes one back",
                 Control::Switch(settings.auto_correct, Act::Auto),
             ),
             row(

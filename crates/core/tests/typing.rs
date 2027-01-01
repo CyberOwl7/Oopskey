@@ -100,3 +100,70 @@ fn does_not_repeat_what_was_taken_back() {
     field.correct();
     assert_eq!(field.type_in("and teh dog. "), "I like teh cat and teh dog. ");
 }
+
+#[test]
+fn corrects_the_grammar_of_a_finished_sentence() {
+    for (typed, right) in [
+        ("The dog are running. ", "The dog is running. "),
+        ("I have went there before. ", "I have gone there before. "),
+        ("She drives very careful! ", "She drives very carefully! "),
+        ("Its been a long day. ", "It's been a long day. "),
+        ("Are you agree with this? ", "Do you agree with this? "),
+        (
+            "I have went there before (twice, in fact). ",
+            "I have gone there before (twice, in fact). ",
+        ),
+        ("Ich glaube das er kommt. ", "Ich glaube, dass er kommt. "),
+        ("Die Kinder spielt im Garten. Und ", "Die Kinder spielen im Garten. Und "),
+        ("Er hat nach Hause gegangen. ", "Er ist nach Hause gegangen. "),
+        ("Ich bin gestern ins kino gegangen. ", "Ich bin gestern ins Kino gegangen. "),
+        ("Er hat gesagt dass er müde ist. ", "Er hat gesagt, dass er müde ist. "),
+    ] {
+        assert_eq!(Field::new("").type_in(typed), right);
+    }
+}
+
+#[test]
+fn waits_until_the_sentence_is_finished() {
+    for unfinished in [
+        "The dog are running",
+        "The dog are running.",
+        "Ich glaube das er kommt ",
+        "Ich glaube das er kommt ca. ",
+    ] {
+        assert_eq!(Field::new("").type_in(unfinished), unfinished);
+    }
+    // Nothing may follow the last sentence of a message.
+    let mut field = Field::new("");
+    field.type_in("The dog are running.");
+    let caret = field.text.chars().count();
+    assert_eq!(field.auto.next(&mut field.checker, caret, true).unwrap().right, "is");
+}
+
+#[test]
+fn finished_sentences_that_are_right_stay() {
+    for right in [
+        "He met Dr. Smith on the 3. floor... and left. ",
+        "Is it?! Yes, it is; really: \"yes.\" (Or no.) ",
+        "Two spaces.  Like this. ",
+        "They met the pharaoh. ",
+        "ich komme heute abend ins kino. ",
+        "Ich fahre z. B. mit dem Auto. ",
+        "that's fine. see you later! ",
+    ] {
+        assert_eq!(Field::new("").type_in(right), right);
+    }
+}
+
+#[test]
+fn grammar_that_was_taken_back_stays_only_there() {
+    let mut field = Field::new("");
+    assert_eq!(field.type_in("Ich glaube das er kommt. "), "Ich glaube, dass er kommt. ");
+    assert_eq!(field.type_in("Ja. "), "Ich glaube, dass er kommt. Ja. ");
+    field = Field::new("");
+    field.type_in("The dog are running. ");
+    field.text = "The dog are running. ".to_owned();
+    field.put("");
+    field.correct();
+    assert_eq!(field.type_in("The cat are here. "), "The dog are running. The cat is here. ");
+}

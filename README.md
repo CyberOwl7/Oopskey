@@ -20,7 +20,7 @@ Start Oopskey. It works from an icon in the tray, and its settings are behind th
 
 - Rest the mouse on an underline to see suggestions, and click one to apply it.
 - Or press **Ctrl+Alt+O** to open the mistake nearest the caret, then a number key to pick. Press it again for the mistake before that one, or Esc to close. The settings can change this shortcut or turn it off.
-- To have mistakes corrected while you type, click the tray icon and turn on "Correct mistakes automatically". It is off at first. It changes only what is certainly wrong and was just typed, in the gaps between your keys. Ctrl+Z takes a correction back, and then that word stays as you wrote it. Everything else is still underlined.
+- To have mistakes corrected while you type, click the tray icon and turn on "Correct mistakes automatically". It is off at first. It changes only what is certainly wrong and was just typed, in the gaps between your keys. Words are corrected as you go. The grammar of a whole sentence follows once it is finished, which means a period, question mark or exclamation mark with a space or a short rest behind it. That can add a comma or an apostrophe, but the marks you typed stay. Ctrl+Z takes a correction back, and then that place stays as you wrote it. Everything else is still underlined.
 - Click the tray icon to pause or to leave one app alone.
 - **Settings** in that menu, or starting Oopskey a second time, opens a window with everything else: German and English, unsure suggestions, the shortcut, the apps that are left alone, your dictionary, what you chose to ignore, a dark or light theme, and starting with Windows. Changes count at once.
 

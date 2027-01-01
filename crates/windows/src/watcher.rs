@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use oopskey_core::{AutoCorrect, Checker, Issue, Made, Settings, Store};
+use oopskey_core::{AutoCorrect, Checker, Correction, Issue, Made, Settings, Store};
 use windows::Win32::Foundation::RECT;
 
 use crate::beckon::{self, Answer};
@@ -93,8 +93,8 @@ pub struct Watcher {
     auto: AutoCorrect,
     /// The last correction and when it was made, until the field shows it.
     expected: Option<(Made, Instant)>,
-    /// What came back when a correction was taken back, until it is no longer selected.
-    returned: Option<(String, Instant)>,
+    /// The correction that was taken back, until what came back is no longer selected.
+    returned: Option<(Correction, Instant)>,
     /// The window with the field that `auto` knows, and when it was last looked at.
     last: Option<(isize, Instant)>,
     keys: Option<Keys>,
@@ -315,13 +315,13 @@ impl Watcher {
             }
             self.expected = None;
         }
-        if let Some(text) = self.auto.follow(&field.text) {
-            self.returned = Some((text, Instant::now()));
+        if let Some(correction) = self.auto.follow(&field.text) {
+            self.returned = Some((correction, Instant::now()));
         }
-        if let Some((text, since)) = &self.returned {
+        if let Some((correction, since)) = &self.returned {
             // Ctrl is still held from Ctrl+Z at first.
             let is_pause = || self.no_key_since_look(BREATH) && !system::holds_modifier();
-            if since.elapsed() > AWAY || is_pause() && field.deselect(text, is_pause) {
+            if since.elapsed() > AWAY || is_pause() && field.deselect(correction, is_pause) {
                 self.returned = None;
             }
         }

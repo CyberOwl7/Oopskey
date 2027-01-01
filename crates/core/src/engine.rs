@@ -116,8 +116,13 @@ impl Engines {
     }
 
     /// What is certainly the wrong word in a sentence that may still go on, and the right one.
-    pub fn mend(&self, languages: &[Language], text: &str) -> Vec<(Range<usize>, String)> {
-        let fixes = mend(&self.readers(languages), text, false);
+    pub fn mend(
+        &self,
+        languages: &[Language],
+        text: &str,
+        ends: bool,
+    ) -> Vec<(Range<usize>, String)> {
+        let fixes = mend(&self.readers(languages), text, ends);
         fixes.into_iter().map(|fix| (fix.range, fix.text)).collect()
     }
 
