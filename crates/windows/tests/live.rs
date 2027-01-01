@@ -385,6 +385,43 @@ fn type_with_gaps(text: &str, gaps: &[u64]) {
     }
 }
 
+/// Types like people do: each key is held for a while, and the next one is often down before it is up.
+fn type_by_hand(text: &str, gaps: &[u64]) {
+    let send = |key: VIRTUAL_KEY, flags| {
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: key,
+                    wScan: unsafe { MapVirtualKeyW(key.0 as u32, MAPVK_VK_TO_VSC) } as u16,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+    };
+    let mut held = None;
+    for (letter, gap) in text.encode_utf16().zip(gaps.iter().cycle()) {
+        let found = unsafe { VkKeyScanW(letter) };
+        assert_eq!(found >> 8, 0, "only small letters");
+        let key = VIRTUAL_KEY(found as u16 & 0xFF);
+        if held == Some(key) {
+            send(key, KEYEVENTF_KEYUP);
+            held = None;
+        }
+        send(key, KEYBD_EVENT_FLAGS(0));
+        std::thread::sleep(Duration::from_millis(20));
+        if let Some(last) = held.replace(key) {
+            send(last, KEYEVENTF_KEYUP);
+        }
+        std::thread::sleep(Duration::from_millis(gap.saturating_sub(20)));
+    }
+    if let Some(last) = held {
+        send(last, KEYEVENTF_KEYUP);
+    }
+}
+
 /// Puts in characters without keys, like a screen keyboard.
 fn type_without_keys(text: &str) {
     for unit in text.encode_utf16() {
@@ -770,6 +807,42 @@ fn corrects_without_selecting() {
         }
         assert!(title().starts_with("selected 0,"), "{:?} in {name}", title());
     }
+}
+
+/// Discord's message box, again and again, as somebody does who tries it out.
+#[test]
+fn corrects_in_an_editor_like_the_one_of_discord() {
+    let _app = run_app("slate", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let text = || {
+        let text = reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+        text.replace('\u{feff}', "")
+    };
+    let script = include_str!("assets/slate.js");
+    let body = format!("<div id=p></div><script>{script}</script><script>startSlate(p)</script>");
+    let _browser = Browser::open("slate", &body);
+    wait_for("the editor", || reader.focused().filter(|field| field.is_for_prose()));
+    std::thread::sleep(Duration::from_millis(4000));
+    let mut wrong = Vec::new();
+    for (round, gaps) in
+        [[90, 70, 120], [140, 100, 180], [60, 50, 70], [90, 70, 120]].iter().enumerate()
+    {
+        for (typed, right) in [
+            ("hi thisi s a test. ", "hi this is a test."),
+            ("we recieved teh seperate box. ", "we received the separate box."),
+        ] {
+            type_by_hand(typed, gaps);
+            std::thread::sleep(Duration::from_millis(1500));
+            let now = text();
+            if now != right {
+                wrong.push(format!("round {round}: {typed:?} became {now:?}"));
+            }
+            press(&[VK_CONTROL, VIRTUAL_KEY(b'A' as u16)]);
+            tap(VK_DELETE);
+            std::thread::sleep(Duration::from_millis(700));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Fast typists leave no gap, and everybody presses Backspace now and then.

@@ -26,6 +26,8 @@ const CASUAL: &[&str] = &[
     "wip", "wtf", "yw", "hdl", "kp", "mfg", "vllt", "vlt", "iwie", "iwas", "iwann", "digga", "ka",
 ];
 
+const MISPLACED_SPACE: &str = "The space is in the wrong place";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Spelling,
@@ -282,6 +284,13 @@ impl Checker {
             // Whether another word fits the sentence is only clear once it goes on.
             let is_sure = found.is_sure && issue.end <= last_word;
             let Some(fix) = issue.fixes.first() else { return false };
+            if issue.message == MISPLACED_SPACE {
+                return true;
+            }
+            // In "thisi s", the last letter belongs to what comes next.
+            if issue.end > last_word && self.engines.has_letter_of_next(&languages, &issue.text) {
+                return false;
+            }
             let is_everyday = issue.end <= last_word && self.is_everyday_slip(&languages, issue);
             let is_slip = issue.kind == Kind::Grammar
                 || is_slip(&issue.text, &fix.replacement)
@@ -488,7 +497,7 @@ impl Checker {
 
         let line_language = self.language_of_line(&languages, line);
         let is_english = line_language == Language::English;
-        let known = self.engines.mistakes(line_language, line);
+        let known = self.known_mistakes(line_language, &languages, line);
         // The network understands the rest of the sentence better without these mistakes.
         let mut patched = Patched::new(line, known);
         let original = line;
@@ -524,6 +533,11 @@ impl Checker {
                 && (wrong.split_once(' ').is_some_and(|(noun, end)| {
                     end == "further" && replacements[0] == format!("further {noun}")
                 }) || goes_on_with_verb(line, &range, &replacements[0]))
+            {
+                continue;
+            }
+            if is_line_start_greeting(line, &range, &replacements[0])
+                || is_english && goes_on_with_ing(line, &range, &replacements[0])
             {
                 continue;
             }
@@ -594,6 +608,33 @@ impl Checker {
             is_free
         });
         found.into_iter().map(|(_, finding)| finding).collect()
+    }
+
+    /// The mistakes that are known word by word, in order.
+    fn known_mistakes(
+        &self,
+        language: Language,
+        languages: &[Language],
+        line: &str,
+    ) -> Vec<Mistake> {
+        let mut order = languages.to_vec();
+        order.sort_by_key(|l| *l != language);
+        let moved = self.engines.misplaced_spaces(&order, line).into_iter();
+        let mut known: Vec<Mistake> = moved
+            .filter(|(range, _)| {
+                let end = range.start + line[range.clone()].find(char::is_whitespace).unwrap_or(0);
+                !is_code_like(line, &(range.start..end))
+            })
+            .map(|(range, right)| Mistake { range, right, reason: MISPLACED_SPACE })
+            .collect();
+        let others = self.engines.mistakes(language, line);
+        let others: Vec<Mistake> = others
+            .into_iter()
+            .filter(|other| known.iter().all(|moved| !overlap(&moved.range, &other.range)))
+            .collect();
+        known.extend(others);
+        known.sort_by_key(|mistake| mistake.range.start);
+        known
     }
 
     /// False when most words are unknown, which means another language or not prose at all.
@@ -778,6 +819,65 @@ fn lacks_subject(line: &str, range: &Range<usize>, right: &str) -> bool {
         if SUBJECTS.contains(&subject.as_str()) && rest == bare_words(wrong).as_slice());
     (is_plain_form(wrong, right) || adds_subject)
         && sentence_before(line, range.start).iter().all(|word| is_adverb(word))
+}
+
+/// "Hi this is a test." is fine in a message, without a comma and with a small letter.
+fn is_line_start_greeting(line: &str, range: &Range<usize>, right: &str) -> bool {
+    const GREETINGS: &[&str] = &[
+        "ah", "alright", "hallo", "hello", "hey", "hi", "hm", "hmm", "ja", "moin", "na", "nah",
+        "ne", "nein", "nice", "no", "nope", "oh", "ok", "okay", "so", "sure", "thanks", "danke",
+        "well", "wow", "yeah", "yep", "yes", "yo",
+    ];
+    let wrong = line[range.clone()].to_lowercase();
+    line[..range.start].trim().is_empty()
+        && GREETINGS.contains(&wrong.as_str())
+        && right.trim_end_matches(',').to_lowercase() == wrong
+}
+
+/// Whether the form with "ing" at `range` is right behind "is", "keeps" and the like. In "it's not
+/// correcting", the network takes "correct" for what something is or isn't.
+fn goes_on_with_ing(line: &str, range: &Range<usize>, right: &str) -> bool {
+    const BEFORE: &[&str] = &[
+        "am", "are", "aren't", "be", "been", "being", "by", "is", "isn't", "keep", "keeps", "kept",
+        "start", "started", "starts", "stop", "stopped", "stops", "was", "wasn't", "were",
+        "weren't", "without",
+    ];
+    // "I am interesting in this" has to be "interested".
+    const FEELINGS: &[&str] = &[
+        "amazing",
+        "annoying",
+        "boring",
+        "confusing",
+        "disappointing",
+        "exciting",
+        "interesting",
+        "relaxing",
+        "satisfying",
+        "shocking",
+        "surprising",
+        "tiring",
+        "worrying",
+    ];
+    let (wrong, right) = (line[range.clone()].to_lowercase(), right.to_lowercase());
+    let Some(stem) = wrong.strip_suffix("ing").filter(|stem| stem.len() > 1) else { return false };
+    let doubled = &stem[..stem.len() - stem.chars().next_back().map_or(0, char::len_utf8)];
+    let is_form = |end: &str| {
+        let forms = [format!("{stem}{end}"), format!("{stem}e{end}"), format!("{doubled}{end}")];
+        forms.contains(&right)
+    };
+    let before = sentence_before(line, range.start);
+    // "Is it updating?"
+    let is_between = |word: &str| {
+        is_adverb(word)
+            || ["i", "it", "he", "she", "we", "you", "they", "this", "that"].contains(&word)
+    };
+    let verb = before.iter().rfind(|word| !is_between(word)).map(|word| word.replace('’', "'"));
+    let is_behind_verb = verb.is_some_and(|verb| {
+        BEFORE.contains(&verb.as_str())
+            || verb != "let's" && ["'s", "'m", "'re"].iter().any(|end| verb.ends_with(end))
+    });
+    let is_past = is_form("ed") || stem.ends_with('e') && is_form("d");
+    is_behind_verb && (is_form("") || is_past && !FEELINGS.contains(&wrong.as_str()))
 }
 
 /// The words of the sentence that are before `at`, in small letters.

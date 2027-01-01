@@ -53,6 +53,12 @@ fn corrects_what_was_just_typed() {
         ("I recieved it and\u{a0}", "I received it and\u{a0}"),
         ("i think so ", "I think so "),
         ("Thiz iz a test. ", "This is a test. "),
+        // The space came one letter too early or too late.
+        ("hi thisi s a test. ", "hi this is a test. "),
+        ("Put it i nthe box. ", "Put it in the box. "),
+        ("It wil lbe fine. ", "It will be fine. "),
+        ("I want tob e there. ", "I want to be there. "),
+        ("Ich bi nhier. ", "Ich bin hier. "),
         // The first letter of the next word came too early.
         ("I still can notice ith happening. ", "I still can notice it happening. "),
         ("You can come ith him now. ", "You can come with him now. "),

@@ -1,7 +1,7 @@
 //! More suggestions for a misspelled word. The engine only offers what is likely enough to be corrected
 //! without a question. Whoever opens the menu wants to find the right word, even with two letters wrong.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// Words rarer than this are hardly ever meant. From 0 to 8, one more is ten times as often.
 const RAREST: f32 = 2.6;
@@ -19,9 +19,14 @@ fn offered(list: &'static str) -> impl Iterator<Item = (&'static str, f32)> {
     })
 }
 
-/// The words, in small letters, that are used at least this often.
-pub fn common_words(list: &'static str, least: f32) -> HashSet<String> {
-    offered(list).filter(|word| word.1 >= least).map(|word| word.0.to_lowercase()).collect()
+/// The words, in small letters, that are used at least this often, and how often that is.
+pub fn common_words(list: &'static str, least: f32) -> HashMap<String, f32> {
+    let mut found = HashMap::new();
+    for (word, often) in offered(list).filter(|word| word.1 >= least) {
+        let most = found.entry(word.to_lowercase()).or_insert(often);
+        *most = often.max(*most);
+    }
+    found
 }
 
 /// The words of the list that are closest to `wrong`, best first.

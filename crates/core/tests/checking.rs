@@ -314,3 +314,20 @@ fn leaves_the_choice_of_an_article_to_the_writer() {
     let mut checker = Checker::new(&settings, Layout::Qwertz);
     assert_eq!(checker.check("We definitely need the cat"), []);
 }
+
+/// The network takes these for mistakes.
+#[test]
+fn leaves_messages_about_what_goes_on_alone() {
+    for text in [
+        "It's not correcting on its own.",
+        "It is not correcting on its own. Also more false positives.",
+        "It isn't updating by itself.",
+        "Is it updating automatically?",
+        "hi this is a test.",
+        "Yeah merge all the progress.",
+        "I am in an app called Tobe.",
+    ] {
+        assert_eq!(flagged(text), Vec::<String>::new(), "{text}");
+    }
+    assert!(!flagged("I am interesting in this.").is_empty());
+}
