@@ -12,7 +12,7 @@ You need Windows 10 or 11 with
 
 Clone this repository and run `scripts\Install Oopskey.cmd`, with a double-click or as a task in [RepoDeck](https://github.com/CyberOwl7/repodeck), where it is also behind the Deploy button. It builds Oopskey, puts it in `%LOCALAPPDATA%\Programs\Oopskey` and the start menu, and starts it. Run it again after a pull to update. Only building needs the internet, Oopskey itself never does.
 
-To remove Oopskey, turn off "Start with Windows" in its settings, quit it, and delete that folder and the start menu entry.
+To remove Oopskey, turn off "Start with Windows" and "Turn off built-in spellcheck" in its settings, close and reopen the programs that the latter names, quit it, and delete that folder and the start menu entry.
 
 ## Using it
 
@@ -23,6 +23,13 @@ Start Oopskey. It works from an icon in the tray, and its settings are behind th
 - To have mistakes corrected while you type, click the tray icon and turn on "Correct mistakes automatically". It is off at first. It changes only what is certainly wrong and was just typed, when you pause for a moment. Ctrl+Z takes a correction back, and then that word stays as you wrote it. Everything else is still underlined.
 - Click the tray icon to pause or to leave one app alone.
 - **Settings** in that menu, or starting Oopskey a second time, opens a window with everything else: German and English, unsure suggestions, the shortcut, the apps that are left alone, your dictionary, what you chose to ignore, a dark or light theme, and starting with Windows. Changes count at once.
+
+Windows, browsers and many apps have a spellcheck of their own, which marks the same mistakes again. **Turn off built-in spellcheck** in the settings switches these off, and back to how they were when you turn it off again:
+
+- Windows: "Autocorrect misspelled words" and "Highlight misspelled words" under Typing.
+- Chrome, Edge and other Chromium browsers, Firefox, and apps made with Electron, such as Claude, Discord or Slack. They only take the change while they are closed, so the settings name those that you still have to quit, also from the tray, and open again.
+
+Not covered: Word and Outlook, the new Notepad, and web pages or apps with a checker of their own, such as Google Docs. Turn it off there yourself.
 
 If you use [Beckon](https://github.com/CyberOwl7/Beckon), Oopskey pauses by itself while a game that Beckon recognizes is in front: it reads, marks and corrects nothing there. It goes on as soon as you switch to another window. "Pause in games" in the settings turns this off. Oopskey works the same without Beckon. The two talk through a window message on your PC, never over a network.
 
@@ -43,7 +50,7 @@ Windows does not let a normal program read the windows of a program that runs as
 
 Oopskey reads the focused field through UI Automation, the Windows interface for screen readers. It does not record keystrokes, and it keeps the text only in memory. The build fails if the program links any Windows networking library.
 
-It saves three files in `%APPDATA%\Oopskey`: `settings.json`, `dictionary.txt` (your words) and `ignored.txt` (what you chose to ignore).
+It saves these files in `%APPDATA%\Oopskey`: `settings.json`, `dictionary.txt` (your words), `ignored.txt` (what you chose to ignore) and, while the built-in spellcheck is turned off, `built-in-spellcheck.json` (how it was before). Only for that switch does it change files of other programs: one value in the preferences of each browser or app.
 
 ## How it is built
 

@@ -7,6 +7,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
+use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -42,7 +43,11 @@ impl App {
     }
 
     fn launch(data: &Path) -> Child {
-        Command::new(env!("CARGO_BIN_EXE_oopskey")).env("APPDATA", data).spawn().unwrap()
+        Command::new(env!("CARGO_BIN_EXE_oopskey"))
+            .env("APPDATA", data)
+            .env("LOCALAPPDATA", data.join("Local"))
+            .spawn()
+            .unwrap()
     }
 
     fn file(&self, name: &str) -> String {
@@ -192,4 +197,121 @@ fn words_are_added_and_removed() {
     keys(settings, &[VK_SPACE]);
     wait_for("the word to go", || (!app.file("dictionary.txt").contains("Beckon")).then_some(()));
     assert_eq!(app.file("dictionary.txt"), "Oopskey\nFlickwört\n");
+}
+
+/// The two switches for typing in the settings of Windows. Puts them back in the end.
+struct Typing([Option<u32>; 2]);
+
+impl Typing {
+    const KEY: PCWSTR = w!("Software\\Microsoft\\TabletTip\\1.7");
+    const NAMES: [PCWSTR; 2] = [w!("EnableAutocorrection"), w!("EnableSpellchecking")];
+
+    fn now() -> [Option<u32>; 2] {
+        Self::NAMES.map(|name| {
+            let (mut value, mut size) = (0u32, 4);
+            let data = Some(&raw mut value as *mut _);
+            let (key, kind) = (Self::KEY, RRF_RT_REG_DWORD);
+            unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, kind, None, data, Some(&mut size)) }
+                .is_ok()
+                .then_some(value)
+        })
+    }
+
+    fn set(values: [Option<u32>; 2]) {
+        for (name, value) in Self::NAMES.into_iter().zip(values) {
+            unsafe {
+                let _ = match value {
+                    Some(value) => {
+                        let data = Some(&raw const value as *const _);
+                        let kind = REG_DWORD.0;
+                        RegSetKeyValueW(HKEY_CURRENT_USER, Self::KEY, name, kind, data, 4)
+                    }
+                    None => RegDeleteKeyValueW(HKEY_CURRENT_USER, Self::KEY, name),
+                };
+            }
+        }
+    }
+}
+
+impl Drop for Typing {
+    fn drop(&mut self) {
+        Self::set(self.0);
+    }
+}
+
+struct Edge(Child);
+
+impl Edge {
+    fn start(data: &Path) -> Self {
+        let program = ["ProgramFiles(x86)", "ProgramFiles"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(|p| Path::new(&p).join("Microsoft\\Edge\\Application\\msedge.exe"))
+            .find(|p| p.exists())
+            .expect("Edge is not installed");
+        let process = Command::new(program)
+            .arg(format!("--user-data-dir={}", data.display()))
+            .args(["--no-first-run", "--no-default-browser-check", "about:blank"])
+            .spawn()
+            .unwrap();
+        let edge = Self(process);
+        for name in ["lockfile", "Local State", "Default/Preferences"] {
+            wait_for(name, || data.join(name).exists().then_some(()));
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        edge
+    }
+
+    /// Closes it the way a person does, so that it saves its settings.
+    fn close(mut self) {
+        wait_for("Edge to close", || {
+            let id = self.0.id().to_string();
+            let _ = Command::new("taskkill").args(["/PID", &id]).output();
+            self.0.try_wait().unwrap()
+        });
+    }
+}
+
+impl Drop for Edge {
+    fn drop(&mut self) {
+        let _ =
+            Command::new("taskkill").args(["/F", "/T", "/PID", &self.0.id().to_string()]).output();
+    }
+}
+
+#[test]
+fn the_built_in_spellcheck_goes_off_and_comes_back() {
+    let _typing = Typing(Typing::now());
+    Typing::set([Some(1), None]);
+    let app = App::start("built-in", r#"{"theme":"dark"}"#, "Oopskey\n");
+    let data = app.data.join("Local/Microsoft/Edge/User Data");
+    std::fs::create_dir_all(&data).unwrap();
+    let is_off = || {
+        let text = std::fs::read_to_string(data.join("Default/Preferences")).unwrap_or_default();
+        text.contains("\"enable_spellchecking\":false")
+    };
+    let edge = Edge::start(&data);
+
+    keys(app.menu(), &[VK_S, VK_RETURN]);
+    let settings = shown(w!("OopskeySettings"));
+    is_in_front(settings);
+    // The last switch on the page.
+    keys(settings, &[VK_TAB; 12]);
+    keys(settings, &[VK_SPACE]);
+    app.saves("\"turn_off_built_in\": true");
+    wait_for("Windows to change", || (Typing::now() == [Some(0); 2]).then_some(()));
+    std::thread::sleep(Duration::from_secs(2));
+    screenshot("9-settings-built-in.png");
+    assert!(!is_off(), "changed while Edge runs");
+    edge.close();
+    wait_for("Edge's spellcheck to go off", || is_off().then_some(()));
+    // Edge has to take that as its own setting, and not put the old one back.
+    Edge::start(&data).close();
+    assert!(is_off(), "Edge turned it on again");
+
+    keys(settings, &[VK_SPACE]);
+    app.saves("\"turn_off_built_in\": false");
+    wait_for("Edge's spellcheck to come back", || (!is_off()).then_some(()));
+    wait_for("Windows to change back", || (Typing::now() == [Some(1), None]).then_some(()));
+    wait_for("the note to go", || app.file("built-in-spellcheck.json").is_empty().then_some(()));
 }
