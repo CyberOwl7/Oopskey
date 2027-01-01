@@ -796,3 +796,18 @@ fn corrects_grammar_after_a_sentence() {
         try_it(name);
     }
 }
+
+#[test]
+fn trace_repeats() {
+    for round in 0..4 {
+        for (name, test) in [
+            ("grammar", corrects_grammar_after_a_sentence as fn()),
+            ("typing", corrects_while_typing),
+            ("pause", corrects_without_a_pause),
+        ] {
+            eprintln!("TRACE begin {round} {name}");
+            let ok = std::panic::catch_unwind(test).is_ok();
+            eprintln!("TRACE end {round} {name} ok={ok}");
+        }
+    }
+}

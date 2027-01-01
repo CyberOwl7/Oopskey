@@ -74,6 +74,21 @@ impl AutoCorrect {
         self.kept.clear();
     }
 
+    /// Notes that the last `count` characters before the caret were typed for sure, because that many
+    /// keys were pressed. A slow app may show them all at once, like pasted text.
+    pub fn typed_before(&mut self, caret: usize, count: usize) {
+        let caret = caret.min(self.text.len());
+        let start = caret.saturating_sub(count);
+        if count == 0 {
+            return;
+        }
+        self.typed = if start <= self.typed.end && self.typed.start <= caret {
+            self.typed.start.min(start)..self.typed.end.max(caret)
+        } else {
+            start..caret
+        };
+    }
+
     /// Takes over what is in the field now. If a correction was just taken back, this is the
     /// correction.
     pub fn follow(&mut self, text: &str) -> Option<Correction> {
@@ -222,6 +237,10 @@ impl AutoCorrect {
             self.done.remove(0);
         }
         made
+    }
+
+    pub fn trace(&self) -> String {
+        format!("{:?} {:?} {:?}", self.text(), self.typed, self.kept)
     }
 
     /// The text of the field as far as this knows.

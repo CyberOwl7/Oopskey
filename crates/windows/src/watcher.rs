@@ -106,6 +106,10 @@ pub struct Watcher {
     types_without_keys: bool,
     /// What was pressed before the field was last looked at.
     pressed: Option<Pressed>,
+    /// What was pressed when the text last changed.
+    counted: Option<Pressed>,
+    /// How many letters were typed since `auto` last saw the text.
+    fresh: usize,
     /// What was pressed when a field surely showed everything, and where the caret was then.
     settled: Option<(Pressed, usize)>,
     /// How many corrections in a row went wrong.
@@ -150,6 +154,8 @@ impl Watcher {
             keys: None,
             types_without_keys: false,
             pressed: None,
+            counted: None,
+            fresh: 0,
             settled: None,
             failures: 0,
             is_unsuited: false,
@@ -221,12 +227,14 @@ impl Watcher {
             self.window = window;
             self.is_game = false;
             self.game_asked = None;
+            self.counted = None;
             self.app = system::program_name(process).unwrap_or_default();
             // The dictionary may have been edited by hand in the meantime.
             self.checker.set_words(self.store.words());
         }
         // The game comes last: Beckon is only asked when the answer matters.
         if self.paused || self.settings.is_excluded(&self.app) || self.is_in_game() {
+            self.counted = None;
             return self.clear();
         }
         if self.settings.auto_correct && self.keys.is_none() {
@@ -244,7 +252,8 @@ impl Watcher {
         let same_field =
             self.field.as_ref().is_some_and(|old| self.reader.is_same_field(old, &field));
         let same_text = same_field && self.field.as_ref().is_some_and(|old| old.text == field.text);
-        if !same_field && !self.returns_to(&field) {
+        let is_new = !same_field && !self.returns_to(&field);
+        if is_new {
             self.auto.enter(&field.text);
             self.settled = None;
             self.expected = None;
@@ -261,6 +270,7 @@ impl Watcher {
                 self.types_without_keys |= !is_own && !has_key;
             }
             self.is_checked = false;
+            self.count_typed(&field, is_new);
         }
         // This comes first, because looking for everything to mark in a long text takes a while.
         let was_expected = self.expected.is_some();
@@ -287,6 +297,22 @@ impl Watcher {
         }
         self.last = Some((self.window, Instant::now()));
         self.field = Some(field);
+    }
+
+    /// Counts the letters that were surely typed. A busy app shows many letters at once, and the first ones
+    /// may be there before the field was looked at for the first time.
+    fn count_typed(&mut self, field: &Field, is_new: bool) {
+        let before = std::mem::replace(&mut self.counted, self.pressed);
+        let Some((caret, (now, then))) = field.caret.zip(self.pressed.zip(before)) else { return };
+        let is_only_letters = now.others == then.others && now.backspaces == then.backspaces;
+        let letters = if is_only_letters { now.letters - then.letters } else { 0 };
+        if is_new || letters > 12 {
+            eprintln!(
+                "TRACE new={is_new} text={} caret={caret} letters={letters} only={is_only_letters}",
+                field.text.chars().count()
+            );
+        }
+        self.fresh = if is_new { letters } else { self.fresh + letters };
     }
 
     /// Whether this is the field from a moment ago. Browsers make a new one of it at times, or have
@@ -339,6 +365,10 @@ impl Watcher {
         if let Some(correction) = self.auto.follow(&field.text) {
             self.returned = Some((correction, Instant::now()));
         }
+        let fresh = std::mem::take(&mut self.fresh);
+        if let Some(caret) = field.caret {
+            self.auto.typed_before(caret, fresh);
+        }
         if let Some((correction, since)) = &self.returned {
             // Ctrl is still held from Ctrl+Z at first.
             let is_pause = || self.no_key_since_look(BREATH) && !system::holds_modifier();
@@ -347,13 +377,29 @@ impl Watcher {
             }
         }
         let is_wanted = self.settings.auto_correct && !self.is_unsuited;
+        if self.is_unsuited || field.has_selection || field.caret.is_none() {
+            eprintln!(
+                "TRACE unsuited={} selection={} caret={:?}",
+                self.is_unsuited, field.has_selection, field.caret
+            );
+        }
         let Some(caret) = field.caret.filter(|_| is_wanted && !field.has_selection) else {
             return;
         };
-        if !self.shows_all_that_was_typed(caret) || !field.is_for_prose() {
+        let shows_all = self.shows_all_that_was_typed(caret);
+        if !shows_all && self.text_changed.elapsed() > LONG_BREATH * 2 {
+            eprintln!(
+                "TRACE behind {:?} {:?} {caret} {}",
+                self.pressed, self.settled, self.types_without_keys
+            );
+        }
+        if !shows_all || !field.is_for_prose() {
             return;
         }
         let rests = self.text_changed.elapsed() >= REST;
+        if rests && self.text_changed.elapsed() < REST + Duration::from_millis(40) {
+            eprintln!("TRACE rest {}", self.auto.trace());
+        }
         let Some(correction) = self.auto.next(&mut self.checker, caret, rests) else {
             return;
         };
@@ -365,7 +411,9 @@ impl Watcher {
         let pause = if hold.is_some() { Duration::ZERO } else { BREATH };
         let Some((field, correction)) = self.catch_up(field, correction) else { return };
         let is_quiet = || self.no_key_since_look(pause) && !system::holds_modifier();
-        if field.correct(&correction, is_quiet) {
+        let sent = field.correct(&correction, is_quiet);
+        eprintln!("TRACE correct {correction:?} sent={sent}");
+        if sent {
             if let Some((_, place)) = &mut self.settled {
                 let (new, old) =
                     (correction.right.chars().count(), correction.wrong.chars().count());
