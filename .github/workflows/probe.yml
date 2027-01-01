@@ -1,0 +1,51 @@
+name: Probe
+on:
+  push:
+    branches: [tmp-signal]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with: { submodules: true, persist-credentials: false }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24 }
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-${{ hashFiles('Cargo.lock') }}
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --release -p oopskey --test probe --no-run
+      - name: Get Electron, Quill and Signal
+        shell: bash
+        run: |
+          curl -sSLo e.zip https://github.com/electron/electron/releases/download/v45.8.0/electron-v45.8.0-win32-x64.zip
+          mkdir el && (cd el && 7z x -y ../e.zip > /dev/null)
+          mkdir q && (cd q && curl -sSL $(npm view @signalapp/quill-cjs@2.1.2 dist.tarball --force) | tar xz)
+          cp q/package/dist/quill.js probe/quill.js
+          f=$(curl -sS https://updates.signal.org/desktop/latest.yml | grep '^path:' | cut -d' ' -f2); echo "$f"
+          curl -sSLo signal.exe "https://updates.signal.org/desktop/$f"
+      - name: Electron
+        shell: bash
+        run: |
+          for v in plain: page: page:1; do
+            export PAGE="$PWD/probe/${v%%:*}.html" PROTECT="${v##*:}" PROBE="electron-$v"
+            ./el/electron.exe probe & sleep 6
+            cargo test -q --release -p oopskey --test probe -- --nocapture || true
+            taskkill //F //IM electron.exe //T > /dev/null || true; sleep 2
+          done
+      - name: Signal
+        shell: bash
+        run: |
+          ./signal.exe //S; sleep 20
+          exe="$LOCALAPPDATA/Programs/signal-desktop/Signal.exe"; ls -la "$exe"
+          taskkill //F //IM Signal.exe //T > /dev/null || true; sleep 2
+          "$exe" --remote-debugging-port=9333 > signal.log 2>&1 & 
+          node probe/inject.mjs || tail -40 signal.log
+          PROBE=signal cargo test -q --release -p oopskey --test probe -- --nocapture || true
+          tail -5 signal.log
