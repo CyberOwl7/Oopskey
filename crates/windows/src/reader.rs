@@ -15,6 +15,7 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::{BSTR, Interface, Result};
 
+use crate::hold::Hold;
 use crate::keys::OWN;
 use crate::system;
 
@@ -222,6 +223,8 @@ impl Field {
     /// Corrects what was typed just before the caret, and puts the caret back. `is_quiet` says whether
     /// still nothing else was typed.
     pub fn correct(&self, correction: &Correction, is_quiet: impl Fn() -> bool) -> bool {
+        // What is typed from here on comes after the correction.
+        let _hold = Hold::start();
         if correction.behind <= MOST_RETYPED {
             self.retype(correction, is_quiet)
         } else {
@@ -229,8 +232,8 @@ impl Field {
         }
     }
 
-    /// Selects from the caret back to the mistake and types all of that again. Windows lets no other
-    /// key in between, so somebody who types on doesn't notice.
+    /// Selects from the caret back to the mistake and types all of that again. That is over so
+    /// quickly that somebody who types on doesn't notice.
     fn retype(&self, correction: &Correction, is_quiet: impl Fn() -> bool) -> bool {
         let length = correction.wrong.chars().count() + correction.behind;
         let behind = self.text.chars().skip(correction.start + length - correction.behind);
@@ -252,6 +255,25 @@ impl Field {
         }
         let sent = unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
         sent == keys.len() as u32
+    }
+
+    /// What was replaced stays selected when it is taken back, and the next key would overwrite it.
+    /// This puts the caret behind it. Does nothing unless exactly `text` is selected.
+    pub fn deselect(&self, text: &str, is_quiet: impl Fn() -> bool) -> bool {
+        let Access::Ranges { pattern, .. } = &self.access else { return false };
+        let plain = |text: &str| text.replace('\u{a0}', " ");
+        let selected = unsafe {
+            pattern
+                .GetSelection()
+                .and_then(|ranges| ranges.GetElement(0))
+                .and_then(|range| range.GetText(MAX_TEXT))
+        };
+        if !selected.is_ok_and(|selected| plain(&string(selected)) == plain(text)) {
+            return false;
+        }
+        let _hold = Hold::start();
+        let keys = press(VK_RIGHT);
+        is_quiet() && unsafe { SendInput(&keys, size_of::<INPUT>() as i32) } == keys.len() as u32
     }
 
     /// Selects only the mistake, which takes a moment, and then moves the caret back.

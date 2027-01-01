@@ -429,6 +429,13 @@ fn type_with_corrections(name: &str, (wrong, right): (&str, &str), reader: &Read
     assert!(text().contains(wrong), "undoing in {name} led to {steps:?}");
     std::thread::sleep(Duration::from_millis(3000));
     assert!(text().contains(wrong), "{:?} after a while", text());
+    // The next key goes behind it and doesn't overwrite what came back.
+    let field = reader.focused().unwrap();
+    assert!(!field.has_selection, "something is still selected in {name}");
+    let before = text();
+    type_in("so");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(text().replace(' ', ""), format!("{before}so").replace(' ', ""), "in {name}");
 }
 
 #[test]

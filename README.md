@@ -48,7 +48,7 @@ Windows does not let a normal program read the windows of a program that runs as
 
 ## Privacy
 
-Oopskey reads the focused field through UI Automation, the Windows interface for screen readers. It does not record keystrokes, and it keeps the text only in memory. While "Correct mistakes automatically" is on, it also counts how many keys are pressed, to know whether a field already shows all of them. It does not keep which ones. The build fails if the program links any Windows networking library.
+Oopskey reads the focused field through UI Automation, the Windows interface for screen readers. It does not record keystrokes, and it keeps the text only in memory. While "Correct mistakes automatically" is on, it also counts how many keys are pressed, to know whether a field already shows all of them. It does not keep which ones. Keys that you press in the moment of a correction wait until it is done, so that they don't land inside it, and are forgotten right after. The build fails if the program links any Windows networking library.
 
 It saves these files in `%APPDATA%\Oopskey`: `settings.json`, `dictionary.txt` (your words), `ignored.txt` (what you chose to ignore) and, while the built-in spellcheck is turned off, `built-in-spellcheck.json` (how it was before). Only for that switch does it change files of other programs: one value in the preferences of each browser or app.
 

@@ -58,11 +58,12 @@ impl AutoCorrect {
         self.done.clear();
     }
 
-    /// Takes over what is in the field now.
-    pub fn follow(&mut self, text: &str) {
+    /// Takes over what is in the field now. If a correction was just taken back, this is what came
+    /// back: the mistake and what was behind it then.
+    pub fn follow(&mut self, text: &str) -> Option<String> {
         let new: Vec<char> = text.chars().collect();
         if new == self.text {
-            return;
+            return None;
         }
         let same = |pair: &(&char, &char)| pair.0 == pair.1;
         let start = self.text.iter().zip(&new).take_while(same).count();
@@ -90,8 +91,12 @@ impl AutoCorrect {
             let end = correction.end().min(self.text.len());
             self.text[correction.start.min(end)..end].iter().copied().eq(correction.wrong.chars())
         };
-        let refused = self.done.extract_if(.., |correction| is_back(correction));
-        self.refused.extend(refused.map(|correction| correction.wrong.to_lowercase()));
+        let refused: Vec<Correction> =
+            self.done.extract_if(.., |correction| is_back(correction)).collect();
+        self.refused.extend(refused.iter().map(|correction| correction.wrong.to_lowercase()));
+        let last = refused.last()?;
+        let end = (last.end() + last.behind).min(self.text.len());
+        Some(self.text[last.start..end].iter().collect())
     }
 
     /// The next thing to correct, with the caret at `caret`. `rests` says that nothing was typed for a
