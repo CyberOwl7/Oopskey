@@ -696,6 +696,58 @@ fn keeps_keys_in_order_beside_a_keyboard_hook() {
     try_it("textarea");
 }
 
+/// Nobody wants to see words being selected while they type. The page looks at every frame and after
+/// every change, and puts what it has seen into its title.
+#[test]
+fn corrects_without_selecting() {
+    const LOOK: &str = r#"<script>
+        let selected = 0, short = 0, longest = 0;
+        const look = frame => {
+            const e = document.activeElement, isBox = 'value' in e;
+            const count = isBox ? e.selectionEnd - e.selectionStart : `${getSelection()}`.length;
+            const length = (isBox ? e.value : e.textContent).length;
+            selected = Math.max(selected, count);
+            if (frame && length < longest) short++;
+            longest = Math.max(longest, length);
+            document.title = `selected ${selected}, ${short} frames with letters missing`;
+        };
+        for (const event of ['selectionchange', 'keydown', 'input'])
+            document.addEventListener(event, () => look(false), true);
+        const each = () => { look(true); requestAnimationFrame(each) };
+        each();
+    </script>"#;
+    let _app = run_app("unselected", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let title = || unsafe {
+        let mut title = [0u16; 200];
+        let length = GetWindowTextW(GetForegroundWindow(), &mut title) as usize;
+        String::from_utf16_lossy(&title[..length])
+    };
+    let script = include_str!("assets/prosemirror.js");
+    let editor = format!(
+        "<style>#t{{white-space:pre-wrap}}</style><div id=p></div><script>{script}</script>\
+         <script>startEditor(p)</script>"
+    );
+    for (name, body) in [
+        ("unselected-area", "<textarea id=t spellcheck=false></textarea>"),
+        ("unselected-div", "<div id=t contenteditable spellcheck=false></div>"),
+        ("unselected-editor", editor.as_str()),
+    ] {
+        let _browser = Browser::open(name, &format!("{body}{LOOK}"));
+        wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
+        std::thread::sleep(Duration::from_millis(4000));
+        type_with_gaps("We recieved teh seperate box. ", &[60, 40, 80]);
+        std::thread::sleep(Duration::from_millis(2000));
+        let text = reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+        assert_eq!(text, "We received the separate box.", "in {name}");
+        if let Some(folder) = std::env::var_os("OOPSKEY_SHOTS") {
+            let _ = std::fs::create_dir_all(&folder);
+            let _ = std::fs::write(Path::new(&folder).join(format!("{name}.txt")), title());
+        }
+        assert!(title().starts_with("selected 0,"), "{:?} in {name}", title());
+    }
+}
+
 /// Fast typists leave no gap, and everybody presses Backspace now and then.
 #[test]
 fn corrects_without_a_pause() {

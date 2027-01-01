@@ -66,16 +66,27 @@ pub fn holds_modifier() -> bool {
         .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
 }
 
-/// The rich text box that has the focus, such as the one in Notepad.
-fn rich_text_box() -> Option<HWND> {
+/// Whether a control with this name of its class is the rich text box of Windows, as in Notepad.
+pub fn is_rich_text_box(class: &str) -> bool {
+    class.to_lowercase().contains("richedit")
+}
+
+/// Whether it is any text box of Windows, which can be told what to change.
+pub fn is_text_box(class: &str) -> bool {
+    let name = class.to_lowercase();
+    // .NET puts more around the name.
+    name == "edit" || name.contains(".edit.") || is_rich_text_box(class)
+}
+
+/// The window that has the focus, if its class is one of the wanted ones.
+fn focused_box(is_wanted: impl Fn(&str) -> bool) -> Option<HWND> {
     unsafe {
         let size = size_of::<GUITHREADINFO>() as u32;
         let mut info = GUITHREADINFO { cbSize: size, ..Default::default() };
         GetGUIThreadInfo(0, &mut info).ok()?;
         let mut name = [0u16; 64];
         let length = GetClassNameW(info.hwndFocus, &mut name) as usize;
-        let name = String::from_utf16_lossy(&name[..length]).to_lowercase();
-        name.contains("richedit").then_some(info.hwndFocus)
+        is_wanted(&String::from_utf16_lossy(&name[..length])).then_some(info.hwndFocus)
     }
 }
 
@@ -92,15 +103,15 @@ fn ask(window: HWND, message: u32, w: usize, l: isize) -> Option<usize> {
 /// with the correction. Other fields do this by themselves.
 pub fn end_undo_step() {
     const EM_STOPGROUPTYPING: u32 = WM_USER + 88;
-    if let Some(window) = rich_text_box() {
+    if let Some(window) = focused_box(is_rich_text_box) {
         ask(window, EM_STOPGROUPTYPING, 0, 0);
     }
 }
 
-/// Puts `text` in place of this many characters before the caret of a rich text box. Keys that wait
-/// in its queue come after that. `is_quiet` is asked at the last moment.
+/// Puts `text` in place of this many characters before the caret of a text box. Keys that wait in
+/// its queue come after that. `is_quiet` is asked at the last moment.
 pub fn replace_before_caret(count: usize, text: &str, is_quiet: impl Fn() -> bool) -> bool {
-    let Some(window) = rich_text_box() else { return false };
+    let Some(window) = focused_box(is_text_box) else { return false };
     let text = HSTRING::from(text);
     // The start and the end, or all ones if the text is too long for that.
     let Some(both) = ask(window, EM_GETSEL, 0, 0) else { return false };
@@ -112,9 +123,9 @@ pub fn replace_before_caret(count: usize, text: &str, is_quiet: impl Fn() -> boo
         && ask(window, EM_REPLACESEL, 1, text.as_ptr() as isize).is_some()
 }
 
-/// Puts the caret of a rich text box behind what is selected.
+/// Puts the caret of a text box behind what is selected.
 pub fn end_selection() -> bool {
-    let Some(window) = rich_text_box() else { return false };
+    let Some(window) = focused_box(is_text_box) else { return false };
     let Some(both) = ask(window, EM_GETSEL, 0, 0) else { return false };
     let end = both >> 16 & 0xFFFF;
     end != 0xFFFF && ask(window, EM_SETSEL, end, end as isize).is_some()
