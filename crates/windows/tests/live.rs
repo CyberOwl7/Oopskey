@@ -819,7 +819,10 @@ fn corrects_in_an_editor_like_the_one_of_discord() {
         text.replace('\u{feff}', "")
     };
     let script = include_str!("assets/slate.js");
-    let body = format!("<div id=p></div><script>{script}</script><script>startSlate(p)</script>");
+    // React only makes it a moment later.
+    let focus = "let wait=setInterval(()=>{if(window.t){clearInterval(wait);t.focus()}},50)";
+    let body =
+        format!("<div id=p></div><script>{script}</script><script>startSlate(p);{focus}</script>");
     let _browser = Browser::open("slate", &body);
     wait_for("the editor", || reader.focused().filter(|field| field.is_for_prose()));
     std::thread::sleep(Duration::from_millis(4000));
