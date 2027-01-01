@@ -340,8 +340,14 @@ fn the_app_underlines_suggests_and_fixes() {
     assert!(same(&package_field(&reader).unwrap().text, RIGHT));
 }
 
-/// Types like a person, one key after the other.
+/// Types quickly, one key after the other.
 fn type_in(text: &str) {
+    type_with_gaps(text, &[40]);
+}
+
+/// Waits between the keys for these milliseconds, in turn.
+fn type_with_gaps(text: &str, gaps: &[u64]) {
+    let mut gaps = gaps.iter().cycle();
     for unit in text.encode_utf16() {
         let event = |flags| INPUT {
             r#type: INPUT_KEYBOARD,
@@ -355,7 +361,7 @@ fn type_in(text: &str) {
         };
         let events = [event(KEYBD_EVENT_FLAGS(0)), event(KEYEVENTF_KEYUP)];
         unsafe { SendInput(&events, size_of::<INPUT>() as i32) };
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(*gaps.next().unwrap()));
     }
 }
 
@@ -508,4 +514,72 @@ fn corrects_nothing_unless_asked_to() {
     type_in("I recieved it and ");
     std::thread::sleep(Duration::from_millis(3000));
     assert_eq!(plain(&reader.focused().unwrap().text), "I recieved it and");
+}
+
+/// Moves the mouse all the time, like one that trembles, until this is dropped.
+struct Tremble(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Tremble {
+    fn start() -> Self {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        std::thread::spawn(move || {
+            for step in (0..).map(|i| if i % 2 == 0 { 1 } else { -1 }) {
+                if stopped.load(Ordering::Relaxed) {
+                    return;
+                }
+                unsafe { mouse_event(MOUSEEVENTF_MOVE, step, 0, 0, 0) };
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        Self(stop)
+    }
+}
+
+impl Drop for Tremble {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// People don't stop typing to let something be corrected.
+#[test]
+fn corrects_while_typing_goes_on() {
+    const TYPED: &str = "The core seems to functoin and I recieved it. It doesnt apear to fix \
+                         mistkaes automaticaly.";
+    const WANTED: &str = "The core seems to function and I received it. It doesn't appear to fix \
+                          mistakes automatically.";
+    let _app = run_app("steady", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let text = || reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+    let try_it = |name: &str| {
+        std::thread::sleep(Duration::from_millis(4000));
+        type_with_gaps(TYPED, &[130, 60, 170, 110, 90]);
+        // Everything but the end is right by now.
+        let early = text();
+        assert!(early.starts_with(&WANTED[..60]), "{early:?} while typing in {name}");
+        std::thread::sleep(Duration::from_millis(3000));
+        assert_eq!(text(), WANTED, "in {name}");
+    };
+    for (name, class) in [("EDIT", w!("EDIT")), ("RichEdit", w!("RICHEDIT50W"))] {
+        let _host = Host::new(class, multiline(), "");
+        try_it(name);
+    }
+    let script = include_str!("assets/prosemirror.js");
+    let body = format!(
+        "<style>#t{{white-space:pre-wrap}}</style><div id=p></div><script>{script}</script>\
+         <script>startEditor(p)</script>"
+    );
+    let _browser = Browser::open("steady-editor", &body);
+    wait_for("the editor", || reader.focused().filter(|field| field.is_for_prose()));
+    try_it("ProseMirror");
+
+    // With a mouse that never rests, it has to do with the pauses between the words.
+    let _tremble = Tremble::start();
+    press(&[VK_CONTROL, VIRTUAL_KEY(b'A' as u16)]);
+    tap(VK_DELETE);
+    std::thread::sleep(Duration::from_millis(1500));
+    type_in("I recieved it and ");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(text(), "I received it and", "with a mouse that moves");
 }

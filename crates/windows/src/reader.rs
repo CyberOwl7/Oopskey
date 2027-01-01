@@ -19,6 +19,8 @@ use crate::system;
 
 /// Longest stretch of text checked at once, in UTF-16 units. Visible text is far shorter.
 const MAX_TEXT: i32 = 20_000;
+/// Text behind a mistake is typed again along with it, if it is no longer than this.
+const MOST_RETYPED: usize = 40;
 
 pub type Range = IUIAutomationTextRange;
 
@@ -218,6 +220,32 @@ impl Field {
 
     /// Corrects what was typed just before the caret, and puts the caret back.
     pub fn correct(&self, correction: &Correction) -> bool {
+        if correction.behind <= MOST_RETYPED {
+            self.retype(correction)
+        } else {
+            self.replace(correction)
+        }
+    }
+
+    /// Selects from the caret back to the mistake and types all of that again. Windows lets no other
+    /// key in between, so somebody who types on doesn't notice.
+    fn retype(&self, correction: &Correction) -> bool {
+        let caret = correction.start + correction.wrong.chars().count() + correction.behind;
+        let behind = self.text.chars().skip(caret - correction.behind).take(correction.behind);
+        // Web pages turn a space into this one where they need it.
+        let behind: String = behind.map(|c| if c == '\u{a0}' { ' ' } else { c }).collect();
+        let shift = |up| key(VK_SHIFT, 0, up);
+        let mut keys = vec![shift(KEYBD_EVENT_FLAGS(0))];
+        keys.extend((correction.start..caret).flat_map(|_| press(VK_LEFT)));
+        keys.push(shift(KEYEVENTF_KEYUP));
+        keys.extend(typed(&format!("{}{behind}", correction.right)));
+        system::end_undo_step();
+        let sent = unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+        sent == keys.len() as u32
+    }
+
+    /// Selects only the mistake, which takes a moment, and then moves the caret back.
+    fn replace(&self, correction: &Correction) -> bool {
         let Access::Ranges { pattern, .. } = &self.access else {
             return false;
         };

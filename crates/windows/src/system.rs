@@ -63,6 +63,11 @@ pub fn holds_modifier() -> bool {
         .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
 }
 
+/// Whether any key is held right now. It doesn't matter which one.
+pub fn holds_key() -> bool {
+    (8..255).any(|key| unsafe { GetAsyncKeyState(key) } < 0)
+}
+
 /// Makes "undo" stop here. Rich text boxes, such as the one in Notepad, would take back everything
 /// that was typed before along with the correction. Other fields do this by themselves.
 pub fn end_undo_step() {

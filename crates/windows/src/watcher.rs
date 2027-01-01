@@ -19,8 +19,17 @@ const IDLE_TICK: Duration = Duration::from_millis(1000);
 /// The word at the caret is left alone until typing pauses this long.
 const PAUSE: Duration = Duration::from_millis(1200);
 
-/// Automatic corrections wait for a break this long, so that they never meet the next key.
-const BREATH: Duration = Duration::from_millis(250);
+/// The same while somebody types and wants mistakes corrected.
+const TYPING_TICK: Duration = Duration::from_millis(30);
+/// Automatic corrections wait this long after the last input, so that the field has taken it in. There
+/// is such a gap between most keys.
+const BREATH: Duration = Duration::from_millis(80);
+/// The same if there is always some input, as from a mouse that trembles. Then only the text counts.
+const LONG_BREATH: Duration = Duration::from_millis(350);
+/// After this long without a change, a mark behind a word finishes the sentence.
+const REST: Duration = Duration::from_millis(600);
+/// This many corrections in a row may go wrong before a window gets no more.
+const MOST_FAILURES: usize = 3;
 /// How long an answer about the window in front counts. A game may go full screen later.
 const GAME_CHECK: Duration = Duration::from_secs(2);
 /// How long an app may take to show a correction.
@@ -72,7 +81,9 @@ pub struct Watcher {
     auto: AutoCorrect,
     /// The last correction and when it was made, until the field shows it.
     expected: Option<(Made, Instant)>,
-    /// Windows where a correction went wrong. They get no more.
+    /// How many corrections in a row went wrong.
+    failures: usize,
+    /// Windows where corrections don't work. They get no more.
     unsuited: HashSet<isize>,
     window: isize,
     app: String,
@@ -106,6 +117,7 @@ impl Watcher {
             last_look: Instant::now(),
             auto: AutoCorrect::default(),
             expected: None,
+            failures: 0,
             unsuited: HashSet::new(),
             window: 0,
             app: String::new(),
@@ -113,7 +125,9 @@ impl Watcher {
             game_asked: None,
         };
         loop {
-            match commands.recv_timeout(TICK) {
+            let types =
+                watcher.settings.auto_correct && watcher.text_changed.elapsed() < IDLE_AFTER;
+            match commands.recv_timeout(if types { TYPING_TICK } else { TICK }) {
                 Ok(command) => watcher.obey(command),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -223,13 +237,18 @@ impl Watcher {
     /// Corrects a certain mistake that was just typed, if the person wants that and pauses.
     fn auto_correct(&mut self, field: &Field) {
         if let Some((made, since)) = &self.expected {
-            if !field.text.contains(&made.after) {
+            let text = with_plain_spaces(&field.text);
+            if text.contains(&with_plain_spaces(&made.after)) {
+                self.failures = 0;
+                // What is typed from here on is taken back on its own.
+                system::end_undo_step();
+            } else if since.elapsed() < ARRIVAL && !field.text.trim().is_empty() {
                 // The app may need a moment.
-                if since.elapsed() < ARRIVAL {
-                    return;
-                }
-                // If it is as before, it was taken back. Anything else went wrong.
-                if !field.text.contains(&made.before) {
+                return;
+            } else if !text.trim().is_empty() && !text.contains(&with_plain_spaces(&made.before)) {
+                // It was not taken back, and the message was not sent either.
+                self.failures += 1;
+                if self.failures >= MOST_FAILURES {
                     self.unsuited.insert(self.window);
                 }
             }
@@ -237,14 +256,20 @@ impl Watcher {
         }
         self.auto.follow(&field.text);
         let is_wanted = self.settings.auto_correct && !self.unsuited.contains(&self.window);
-        let is_pause = || system::since_last_input() >= BREATH && !system::holds_modifier();
+        let changed = self.text_changed;
+        let is_pause = || {
+            let is_still = system::since_last_input() >= BREATH
+                || changed.elapsed() >= LONG_BREATH && !system::holds_key();
+            is_still && !system::holds_modifier()
+        };
         let Some(caret) = field.caret.filter(|_| is_wanted && !field.has_selection) else {
             return;
         };
         if !is_pause() || !field.is_for_prose() {
             return;
         }
-        let Some(correction) = self.auto.next(&mut self.checker, caret) else {
+        let Some(correction) = self.auto.next(&mut self.checker, caret, changed.elapsed() >= REST)
+        else {
             return;
         };
         // Looking for it took a moment, so make sure that everything is still the same.
@@ -304,4 +329,9 @@ impl Watcher {
             (self.notify)();
         }
     }
+}
+
+/// Web pages turn spaces into "\u{a0}" and back when something next to them changes.
+fn with_plain_spaces(text: &str) -> String {
+    text.replace('\u{a0}', " ")
 }

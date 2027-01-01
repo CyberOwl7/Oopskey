@@ -186,12 +186,15 @@ impl Checker {
                         // a rare form of the word, most likely
                         issue.text.chars().next_back() == fix.replacement.chars().next_back()
                     };
+            let is_slip = is_slip || found.is_certain && is_misspelling(issue, found.is_sure);
             // Small letters can be a choice, but hardly this one.
             let is_capital = issue.text.to_lowercase() == fix.replacement.to_lowercase();
             let is_i = issue.text == "i" && fix.replacement == "I" && found.is_certain;
             is_i || is_slip
                 && !is_capital
-                && (is_sure || is_certain(issue))
+                && (is_sure
+                    || is_certain(issue)
+                    || issue.end <= last_word && is_misspelling(issue, found.is_sure))
                 && !self.is_accepted(issue)
         });
         found.map(|found| found.issue).collect()
@@ -464,6 +467,44 @@ fn is_slip(wrong: &str, right: &str) -> bool {
     let (a, b) = (&a[..a.len() - end], &b[..b.len() - end]);
     let is_swapped = a.len() == 2 && b.len() == 2 && a[0] == b[1] && a[1] == b[0];
     wrong.chars().all(is_native) && (a.len() <= 1 && b.len() <= 1 || is_swapped)
+}
+
+/// Whether a longer word can hardly have been meant as anything else, even if more than one letter of
+/// it is wrong. Names and foreign words are rarely this close to an ordinary word.
+fn is_misspelling(issue: &Issue, is_sure: bool) -> bool {
+    if issue.kind != Kind::Spelling {
+        return false;
+    }
+    let wrong: Vec<char> = issue.text.to_lowercase().chars().collect();
+    let right = issue.fixes[0].replacement.to_lowercase();
+    let right: Vec<char> = right.chars().collect();
+    let has_capital = issue.text.starts_with(char::is_uppercase);
+    // Another end is another form of the word. Long words that no list has are often right.
+    let is_clear = issue.fixes.len() == 1 && wrong.len() <= 11 && wrong.last() == right.last();
+    !has_capital
+        && wrong.len() >= 5
+        && wrong.first() == right.first()
+        && right.iter().all(|c| c.is_alphabetic())
+        && (is_sure && distance(&wrong, &right) <= 2 || is_clear && distance(&wrong, &right) == 1)
+}
+
+/// How many letters are missing, too much, wrong, or swapped with the next one.
+fn distance(a: &[char], b: &[char]) -> usize {
+    let mut rows = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            rows[i][j] = if i == 0 || j == 0 {
+                i + j
+            } else {
+                let is_same = a[i - 1] == b[j - 1];
+                let other = rows[i - 1][j - 1] + usize::from(!is_same);
+                let best = other.min(rows[i - 1][j] + 1).min(rows[i][j - 1] + 1);
+                let is_swapped = i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1];
+                if is_swapped { best.min(rows[i - 2][j - 2] + 1) } else { best }
+            };
+        }
+    }
+    rows[a.len()][b.len()]
 }
 
 /// Something that is only missing has no place to underline. Then the word before it is marked

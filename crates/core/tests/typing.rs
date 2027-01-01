@@ -22,7 +22,8 @@ impl Field {
     }
 
     fn correct(&mut self) {
-        while let Some(found) = self.auto.next(&mut self.checker, self.text.chars().count()) {
+        while let Some(found) = self.auto.next(&mut self.checker, self.text.chars().count(), false)
+        {
             self.auto.made(found);
             self.text = self.auto.text();
         }
