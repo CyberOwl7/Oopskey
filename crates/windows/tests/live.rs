@@ -690,10 +690,13 @@ fn corrects_while_typing_goes_on() {
 /// while there is one, keys that are sent together don't stay together.
 struct KeyboardHook(u32);
 
+/// How many milliseconds the hook takes for each key.
+static HOOK_TAKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2);
+
 impl KeyboardHook {
     fn install() -> Self {
         unsafe extern "system" fn look_at(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(Duration::from_millis(HOOK_TAKES.load(Ordering::Relaxed)));
             unsafe { CallNextHookEx(None, code, w, l) }
         }
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -747,6 +750,58 @@ fn keeps_keys_in_order_beside_a_keyboard_hook() {
     let _browser = Browser::open("hook", "<textarea id=t spellcheck=false></textarea>");
     wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
     try_it("textarea");
+}
+
+fn send_key(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) {
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                wScan: unsafe { MapVirtualKeyW(key.0 as u32, MAPVK_VK_TO_VSC) } as u16,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+}
+
+/// A key may still be with another program's hook when a correction starts, and nobody else knows of it.
+#[test]
+fn waits_for_keys_that_another_hook_still_has() {
+    let _hook = KeyboardHook::install();
+    let _app = run_app("slow-hook", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let _browser = Browser::open("slow-hook", "<textarea id=t spellcheck=false></textarea>");
+    wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
+    std::thread::sleep(Duration::from_millis(4000));
+    HOOK_TAKES.store(12, Ordering::Relaxed);
+    let mut wanted = String::new();
+    let mut wrong = Vec::new();
+    // The key behind the space comes a little later each time.
+    for gap in (0..24).map(|step| step % 12) {
+        type_with_gaps("It is wierd", &[60]);
+        // The next key is down before the space bar is up.
+        send_key(VK_SPACE, KEYBD_EVENT_FLAGS(0));
+        std::thread::sleep(Duration::from_millis(gap));
+        send_key(VK_T, KEYBD_EVENT_FLAGS(0));
+        send_key(VK_SPACE, KEYEVENTF_KEYUP);
+        send_key(VK_T, KEYEVENTF_KEYUP);
+        std::thread::sleep(Duration::from_millis(60));
+        type_with_gaps("o me. ", &[60]);
+        std::thread::sleep(Duration::from_millis(900));
+        wanted = format!("{wanted} It is weird to me.").trim_start().to_owned();
+        let text = reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+        if text != wanted {
+            wrong.push((gap, text.chars().rev().take(24).collect::<Vec<_>>()));
+            wanted = text;
+        }
+    }
+    HOOK_TAKES.store(2, Ordering::Relaxed);
+    let wrong: Vec<(u64, String)> =
+        wrong.into_iter().map(|(gap, end)| (gap, end.into_iter().rev().collect())).collect();
+    assert!(wrong.is_empty(), "{} of 24: {wrong:?}", wrong.len());
 }
 
 /// Nobody wants to see words being selected while they type. The page looks at every frame and after
