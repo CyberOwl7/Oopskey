@@ -7,7 +7,8 @@ use oopskey_core::Layout;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::ErrorReporting::*;
+use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::*;
@@ -30,6 +31,32 @@ pub fn foreground() -> Option<(isize, u32)> {
     }
 }
 
+/// Whether keys go to this window. Another one can come to the front at any moment.
+pub fn is_in_front(window: isize) -> bool {
+    foreground().is_some_and(|(front, _)| front == window)
+}
+
+/// Whether it is a console of the older kind. Windows names the program that runs in it as its owner,
+/// such as "ssh.exe", and not the console itself.
+pub fn is_console(window: isize) -> bool {
+    let mut name = [0u16; 64];
+    let length = unsafe { GetClassNameW(HWND(window as *mut _), &mut name) } as usize;
+    String::from_utf16_lossy(&name[..length]) == "ConsoleWindowClass"
+}
+
+/// Keeps Windows from making crash reports of Oopskey, or allows them again. They hold parts of the
+/// memory, which has what the person wrote, and Windows may send them to Microsoft.
+pub fn forbid_crash_reports(forbid: bool) {
+    let name = w!("oopskey.exe");
+    unsafe {
+        let _ = if forbid {
+            WerAddExcludedApplication(name, false)
+        } else {
+            WerRemoveExcludedApplication(name, false)
+        };
+    }
+}
+
 /// Whether a window is a menu or the like, rather than one to work in.
 pub fn is_tool_window(window: isize) -> bool {
     let style = unsafe { GetWindowLongPtrW(HWND(window as *mut _), GWL_EXSTYLE) };
@@ -40,7 +67,8 @@ pub fn is_tool_window(window: isize) -> bool {
 pub fn program_name(process: u32) -> Option<String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
-        let mut path = [0u16; 1024];
+        // As long as a path can be.
+        let mut path = vec![0u16; 32_768];
         let mut length = path.len() as u32;
         let buffer = PWSTR(path.as_mut_ptr());
         let result = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buffer, &mut length);
@@ -208,7 +236,8 @@ pub fn accent_color() -> Option<u32> {
 /// Makes the menus that Windows itself shows, such as the one of a title bar, dark or light.
 pub fn color_windows_menus(dark: bool) {
     unsafe {
-        let Ok(library) = LoadLibraryW(w!("uxtheme.dll")) else {
+        let Ok(library) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        else {
             return;
         };
         // SetPreferredAppMode and FlushMenuThemes have only numbers. Explorer uses them too.

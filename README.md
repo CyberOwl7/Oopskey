@@ -12,7 +12,7 @@ You need Windows 10 or 11 with
 
 Clone this repository and run `scripts\Install Oopskey.cmd`, with a double-click or as a task in [RepoDeck](https://github.com/CyberOwl7/repodeck), where it is also behind the Deploy button. It builds Oopskey, puts it in `%LOCALAPPDATA%\Programs\Oopskey` and the start menu, and starts it. Run it again after a pull to update. Only building needs the internet, Oopskey itself never does.
 
-To remove Oopskey, turn off "Start with Windows" and "Turn off built-in spellcheck" in its settings, close and reopen the programs that the latter names, quit it, and delete that folder and the start menu entry.
+To remove Oopskey, use Settings > Apps in Windows, or run `scripts\Uninstall Oopskey.cmd`. This also turns the spellcheck of Windows and other programs on again if Oopskey had turned it off. Programs that are open have to close for that, and the uninstaller names them. Your dictionary and settings stay in `%APPDATA%\Oopskey` until you delete that folder.
 
 ## Using it
 
@@ -39,7 +39,7 @@ Some fields don't say where their words are on screen. Those get a red badge in 
 
 - Password fields and read-only text.
 - Games, when Beckon is running.
-- Terminals and password managers. The list is under Apps in the settings.
+- Terminals and password managers. The list is under Apps in the settings. A program whose name Windows doesn't tell is left alone too.
 - Links, paths, file names, @names, #tags and code-like words.
 - Lines that are mostly neither German nor English.
 - Small letters at the start, missing commas and missing periods in quick chat messages. "Also show unsure suggestions" in the settings brings the commas back.
@@ -48,9 +48,9 @@ Windows does not let a normal program read the windows of a program that runs as
 
 ## Privacy
 
-Oopskey reads the focused field through UI Automation, the Windows interface for screen readers. It does not record keystrokes, and it keeps the text only in memory. While "Correct mistakes automatically" is on, it also counts how many keys are pressed, to know whether a field already shows all of them, and how many of them are the space bar, which finishes a word. It does not keep which other ones. Keys that you press in the moment of a correction wait until it is done, so that they don't land inside it, and are forgotten right after. The build fails if the program links any Windows networking library.
+Oopskey reads the focused field through UI Automation, the Windows interface for screen readers. It does not record keystrokes, and it keeps the text only in memory. While "Correct mistakes automatically" is on, it also counts how many keys are pressed, to know whether a field already shows all of them, and how many of them are the space bar, which finishes a word. It does not keep which other ones. Keys that you press in the moment of a correction wait until it is done, so that they don't land inside it, and are forgotten right after. The installer and the tests stop if the program links any Windows networking library. Oopskey also tells Windows not to make crash reports of it, because Windows may send those to Microsoft, and they can hold what you wrote.
 
-It saves these files in `%APPDATA%\Oopskey`: `settings.json`, `dictionary.txt` (your words), `ignored.txt` (what you chose to ignore) and, while the built-in spellcheck is turned off, `built-in-spellcheck.json` (how it was before). Only for that switch does it change files of other programs: one value in the preferences of each browser or app.
+It saves these files in `%APPDATA%\Oopskey`: `settings.json` (and `settings.broken.json`, if it could not be read once), `dictionary.txt` (your words), `ignored.txt` (what you chose to ignore) and, while the built-in spellcheck is turned off, `built-in-spellcheck.json` (how it was before). Only for that switch does it change files of other programs: one value in the preferences of each browser or app.
 
 ## How it is built
 
@@ -67,7 +67,7 @@ cargo test --release -p oopskey -- --test-threads=1  # real text boxes and Edge,
 cargo build --profile dist -p oopskey                # target/dist/oopskey.exe
 ```
 
-The scripts in `scripts` do the same with a double-click: `Build Oopskey`, `Test Oopskey` and `Install Oopskey`. They also get the submodule.
+The scripts in `scripts` do the same with a double-click: `Build Oopskey`, `Test Oopskey`, `Install Oopskey` and `Uninstall Oopskey`. They also get the submodule.
 
 All correction data is in Flickwort, so that both apps learn from each other. To add a mistake, put it in Flickwort's `tools/known_mistakes_<code>.tsv`. Dependabot looks for news in Flickwort every day and opens a pull request here. To do it by hand, run `git submodule update --remote vendor/flickwort`, run the tests, and commit.
 

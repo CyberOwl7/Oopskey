@@ -53,6 +53,22 @@ impl BuiltIn {
     }
 }
 
+/// Puts everything back once, for good. These programs have to close first.
+pub fn restore(store: &Store) -> Left {
+    let mut before = store.before();
+    let (roaming, local) = folders();
+    let remember = |before: &Before| store.save_before(before).is_ok();
+    apply_to_windows(false, &mut before, remember);
+    let profiles = built_in::profiles(&roaming, &local);
+    built_in::apply(false, &profiles, &mut before, is_running, remember)
+}
+
+/// Where programs keep their data.
+fn folders() -> (PathBuf, PathBuf) {
+    let folder = |name| PathBuf::from(std::env::var_os(name).unwrap_or_default());
+    (folder("APPDATA"), folder("LOCALAPPDATA"))
+}
+
 fn run(
     store: &Store,
     mut off: bool,
@@ -60,8 +76,7 @@ fn run(
     shared: &Mutex<Left>,
     notify: impl Fn(),
 ) {
-    let folder = |name| PathBuf::from(std::env::var_os(name).unwrap_or_default());
-    let (roaming, local) = (folder("APPDATA"), folder("LOCALAPPDATA"));
+    let (roaming, local) = folders();
     let mut before = store.before();
     let mut profiles: Vec<Profile> = Vec::new();
     let mut looked: Option<Instant> = None;

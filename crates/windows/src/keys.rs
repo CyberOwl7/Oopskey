@@ -75,6 +75,12 @@ impl Keys {
         Some(keys)
     }
 
+    /// Counts no more, and Windows no longer tells this program about keys.
+    pub fn stop(self) {
+        let window = HWND(self.0.window.load(Ordering::SeqCst) as *mut _);
+        unsafe { SendMessageW(window, WM_CLOSE, None, None) };
+    }
+
     /// What was pressed until this moment.
     pub fn pressed(&self) -> Pressed {
         let window = HWND(self.0.window.load(Ordering::SeqCst) as *mut _);
@@ -144,9 +150,21 @@ unsafe fn listen() -> Result<HWND> {
     unsafe extern "system" fn procedure(window: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         unsafe {
             let counts = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Counts;
-            match (m, counts.as_ref()) {
-                (WM_INPUT, Some(counts)) => counts.count(HRAWINPUT(l.0 as *mut _)),
-                (WM_CATCH_UP, _) => {
+            match m {
+                WM_INPUT => {
+                    if let Some(counts) = counts.as_ref() {
+                        counts.count(HRAWINPUT(l.0 as *mut _));
+                    }
+                }
+                WM_DESTROY => {
+                    let _ = register(RIDEV_REMOVE, HWND::default());
+                    SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                    if !counts.is_null() {
+                        drop(Arc::from_raw(counts));
+                    }
+                    PostQuitMessage(0);
+                }
+                WM_CATCH_UP => {
                     let mut message = MSG::default();
                     let filter = (WM_INPUT, WM_INPUT, PM_REMOVE);
                     while PeekMessageW(&mut message, None, filter.0, filter.1, filter.2).as_bool() {
@@ -178,13 +196,49 @@ unsafe fn listen() -> Result<HWND> {
             None,
             None,
         )?;
-        let keyboard = RAWINPUTDEVICE {
-            usUsagePage: 1,
-            usUsage: 6,
-            dwFlags: RIDEV_INPUTSINK,
-            hwndTarget: window,
-        };
-        RegisterRawInputDevices(&[keyboard], size_of::<RAWINPUTDEVICE>() as u32)?;
+        register(RIDEV_INPUTSINK, window)?;
         Ok(window)
+    }
+}
+
+/// Starts or stops hearing about all keyboards.
+unsafe fn register(flags: RAWINPUTDEVICE_FLAGS, window: HWND) -> Result<()> {
+    let keyboard =
+        RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: flags, hwndTarget: window };
+    unsafe { RegisterRawInputDevices(&[keyboard], size_of::<RAWINPUTDEVICE>() as u32) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A key that no keyboard has and no program uses.
+    fn press_f24() {
+        let key = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT { wVk: VK_F24, dwFlags: flags, ..Default::default() },
+            },
+        };
+        let keys = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+        unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    #[test]
+    fn counts_only_until_it_is_stopped() {
+        // The second time shows that it can start again.
+        for _ in 0..2 {
+            let keys = Keys::watch(|| {}).unwrap();
+            let before = keys.pressed().others;
+            press_f24();
+            assert!(keys.pressed().others > before);
+            let counts = keys.0.clone();
+            keys.stop();
+            let before = counts.others.load(Ordering::SeqCst);
+            press_f24();
+            assert_eq!(counts.others.load(Ordering::SeqCst), before);
+            assert_eq!(Arc::strong_count(&counts), 1);
+        }
     }
 }
