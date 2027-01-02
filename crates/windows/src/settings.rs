@@ -2,13 +2,15 @@
 //! right. Every change counts at once. What a change does is up to `app`.
 
 use oopskey_core::built_in::Left;
-use oopskey_core::{Look, Settings, Shortcut};
+use oopskey_core::{Correction, Look, Settings, Shortcut};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::beckon::Answer;
 use crate::draw::{self, Area, Painter, Surface, Theme};
+use crate::names;
 use crate::system::{self, is_held};
 use crate::textbox;
 use crate::textfield::TextField;
@@ -20,17 +22,25 @@ const TALL: f32 = 64.0;
 const SHORT: f32 = 48.0;
 const GAP: f32 = 4.0;
 const CONTROL: f32 = 30.0;
+/// How wide the box for a new word is.
+const WORD: f32 = 184.0;
+/// The size of the text that explains a setting.
+const SMALL: f32 = 12.0;
+/// The bar at the bottom that says what was just done.
+const BAR: f32 = 44.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Checking,
+    AutoCorrect,
     Apps,
     Dictionary,
     General,
 }
 
-const PAGES: [(Page, &str, char); 4] = [
+const PAGES: [(Page, &str, char); 5] = [
     (Page::Checking, "Checking", '\u{E70F}'),
+    (Page::AutoCorrect, "Auto-correct", '\u{E8AC}'),
     (Page::Apps, "Apps", '\u{E71D}'),
     (Page::Dictionary, "Dictionary", '\u{E82D}'),
     (Page::General, "General and about", '\u{E946}'),
@@ -53,10 +63,15 @@ pub enum Act {
     /// The shortcut must not act while a new one is being pressed.
     Record(bool),
     PickApp,
-    Include(String),
+    /// Leaves an app alone, or checks in it again.
+    ToggleApp(String),
     AddWord(String),
     RemoveWord(String),
+    Ignore(String),
     StopIgnoring(String),
+    /// Never make this correction again.
+    Never(Correction),
+    ForgetCorrections,
     OpenDictionary,
     OpenFolder,
 }
@@ -65,6 +80,10 @@ pub enum Act {
 pub struct Facts {
     pub settings: Settings,
     pub paused: bool,
+    /// The time when checking goes on, if it does so by itself.
+    pub paused_until: Option<String>,
+    /// What was corrected automatically, the latest last.
+    pub corrections: Vec<Correction>,
     pub words: Vec<String>,
     pub ignored: Vec<String>,
     pub startup: bool,
@@ -89,10 +108,16 @@ struct Row {
     title: String,
     about: String,
     control: Control,
+    /// How high `about` is, once it is broken into lines.
+    about_height: f32,
 }
 
 fn row(title: &str, about: &str, control: Control) -> Row {
-    Row { title: title.to_owned(), about: about.to_owned(), control }
+    Row { title: title.to_owned(), about: about.to_owned(), control, about_height: 0.0 }
+}
+
+fn header(title: &str) -> Row {
+    row(title, "", Control::Header)
 }
 
 impl Row {
@@ -100,9 +125,39 @@ impl Row {
         match self.control {
             Control::Header => HEADER,
             _ if self.about.is_empty() => SHORT,
-            _ => TALL,
+            _ => TALL.max(self.about_height + 48.0),
         }
     }
+
+    /// How much room is left for text in a row of this width.
+    fn text_width(&self, width: f32) -> f32 {
+        (width - self.control.width() - 52.0).max(80.0)
+    }
+}
+
+fn button_width(label: &str) -> f32 {
+    draw::measure(label, 13.0, 400) + 28.0
+}
+
+impl Control {
+    fn width(&self) -> f32 {
+        match self {
+            Control::None | Control::Header => 0.0,
+            Control::Switch(..) => 88.0,
+            Control::Choice(options) => {
+                options.iter().map(|(name, ..)| button_width(name) + GAP).sum::<f32>() - GAP
+            }
+            Control::Button(label, _) => button_width(label),
+            Control::Word => button_width("Add") + 6.0 + WORD,
+            Control::Shortcut(_) => 210.0,
+        }
+    }
+}
+
+/// What was just done, and how to take it back.
+struct Note {
+    text: String,
+    undo: Option<Act>,
 }
 
 /// What the mouse or the keyboard can be on.
@@ -111,18 +166,25 @@ enum Spot {
     Page(usize),
     /// A row and which part of its control.
     Row(usize, usize),
+    Undo,
 }
 
 pub struct SettingsWindow {
     pub window: HWND,
     surface: Surface,
+    /// Whether the person knows it in the place where it is.
+    was_open: bool,
     theme: Theme,
     page: Page,
     rows: Vec<Row>,
+    /// The width that the heights of the rows are for.
+    laid_out: f32,
+    note: Option<Note>,
     scroll: f32,
     /// Where everything was last drawn, for the mouse. Also what has scrolled out of sight.
     spots: Vec<(Area, Spot)>,
     hot: Option<Spot>,
+    mouse: Option<(i32, i32)>,
     /// Where the keyboard is, once Tab was pressed.
     focus: Option<Spot>,
     word: TextField,
@@ -141,12 +203,16 @@ impl SettingsWindow {
         let mut new = Self {
             window,
             surface: Surface::new(window),
+            was_open: false,
             theme,
             page: Page::Checking,
             rows: Vec::new(),
+            laid_out: 0.0,
+            note: None,
             scroll: 0.0,
             spots: Vec::new(),
             hot: None,
+            mouse: None,
             focus: None,
             word: TextField::default(),
             selecting: false,
@@ -159,7 +225,7 @@ impl SettingsWindow {
         new
     }
 
-    /// Opens in the middle of the screen that has the mouse, or comes to the front.
+    /// Comes to the front, where it was last, or in the middle of the screen that has the mouse.
     pub fn show(&mut self) {
         let window = self.window;
         unsafe {
@@ -169,6 +235,10 @@ impl SettingsWindow {
                 }
                 let _ = SetForegroundWindow(window);
                 return self.paint();
+            }
+            // The screen where it was may be gone.
+            if self.was_open && !MonitorFromWindow(window, MONITOR_DEFAULTTONULL).is_invalid() {
+                return self.appear();
             }
             let mut mouse = POINT::default();
             let _ = GetCursorPos(&mut mouse);
@@ -182,13 +252,26 @@ impl SettingsWindow {
                 let _ =
                     SetWindowPos(window, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
             }
-            draw::dress_frame(window, &self.theme);
-            let show = || {
-                let _ = ShowWindow(window, SW_SHOWNORMAL);
-                let _ = SetForegroundWindow(window);
-            };
-            draw::show_painted(window, show, || self.paint());
         }
+        self.was_open = true;
+        self.appear();
+    }
+
+    fn appear(&mut self) {
+        let window = self.window;
+        draw::dress_frame(window, &self.theme);
+        let show = || unsafe {
+            // SW_SHOW also brings it back as large as the whole screen, if it was closed like that.
+            let how = if IsIconic(window).as_bool() { SW_RESTORE } else { SW_SHOW };
+            let _ = ShowWindow(window, how);
+            let _ = SetForegroundWindow(window);
+        };
+        draw::show_painted(window, show, || self.paint());
+    }
+
+    /// Says at the bottom what was just done. `undo` takes it back.
+    pub fn tell(&mut self, text: String, undo: Option<Act>) {
+        self.note = Some(Note { text, undo });
     }
 
     pub fn is_shown(&self) -> bool {
@@ -201,6 +284,9 @@ impl SettingsWindow {
         self.focus = None;
         self.recording = false;
         self.trouble = None;
+        self.note = None;
+        // A word that was only looked for must not hide the others later.
+        self.word.clear();
         self.update(facts, self.theme);
     }
 
@@ -213,9 +299,11 @@ impl SettingsWindow {
         self.rows = match self.page {
             Page::Checking => self.checking(facts),
             Page::Apps => apps(facts),
-            Page::Dictionary => dictionary(facts),
+            Page::AutoCorrect => auto_correct(facts),
+            Page::Dictionary => dictionary(facts, self.word.as_str()),
             Page::General => general(facts),
         };
+        self.laid_out = 0.0;
         if self.is_shown() {
             self.paint();
         }
@@ -238,12 +326,22 @@ impl SettingsWindow {
                 format!("{state} in {} until you quit and reopen {them}", list(names))
             }
         };
+        let about_check = match &facts.paused_until {
+            _ if !settings.german && !settings.english => {
+                "Nothing is checked while German and English are both off".to_owned()
+            }
+            Some(time) => format!("Paused until {time}"),
+            None if facts.paused => "Off until you turn it on or start Oopskey again".to_owned(),
+            None => "Underlines mistakes wherever you type".to_owned(),
+        };
         let mut rows = vec![
+            row("Check my typing", &about_check, Control::Switch(!facts.paused, Act::Check)),
             row(
-                "Check my typing",
-                "Underlines mistakes wherever you type. Turned off, it comes back with the next start",
-                Control::Switch(!facts.paused, Act::Check),
+                "Fix nearest mistake",
+                about_shortcut,
+                Control::Shortcut(settings.shortcut.clone()),
             ),
+            header("What to check"),
             row("German", "", Control::Switch(settings.german, Act::German)),
             row("English", "", Control::Switch(settings.english, Act::English)),
             row(
@@ -251,18 +349,7 @@ impl SettingsWindow {
                 "Changes that are only likely to be right, such as missing commas in quick messages",
                 Control::Switch(settings.unsure_suggestions, Act::Unsure),
             ),
-            row("Correcting", "", Control::Header),
-            row(
-                "Correct mistakes automatically",
-                "Fixes words as you type and grammar after each sentence. Ctrl+Z takes one back",
-                Control::Switch(settings.auto_correct, Act::Auto),
-            ),
-            row(
-                "Fix nearest mistake",
-                about_shortcut,
-                Control::Shortcut(settings.shortcut.clone()),
-            ),
-            row("Other spellcheckers", "", Control::Header),
+            header("Other spellcheckers"),
             row(
                 "Turn off built-in spellcheck",
                 &about_built_in,
@@ -292,7 +379,20 @@ impl SettingsWindow {
     }
 
     fn content_height(&self) -> f32 {
-        84.0 + self.rows.iter().map(|row| row.height() + GAP).sum::<f32>() + 20.0
+        let note = if self.note.is_some() { BAR + 12.0 } else { 0.0 };
+        84.0 + self.rows.iter().map(|row| row.height() + GAP).sum::<f32>() + 20.0 + note
+    }
+
+    /// Breaks the texts into lines, if the window is as wide as `width` only now.
+    fn lay_out(&mut self, width: f32) {
+        if width == self.laid_out {
+            return;
+        }
+        self.laid_out = width;
+        let width = rows_width(width);
+        for row in self.rows.iter_mut().filter(|row| !row.about.is_empty()) {
+            row.about_height = draw::height(&row.about, SMALL, row.text_width(width));
+        }
     }
 
     /// The mark of the scroll bar: its top and height. None when everything fits.
@@ -306,13 +406,15 @@ impl SettingsWindow {
     }
 
     pub fn paint(&mut self) {
-        let (_, height) = self.size();
+        let (width, height) = self.size();
+        self.lay_out(width);
         self.scroll = self.scroll.clamp(0.0, (self.content_height() - height).max(0.0));
         let mut spots = Vec::new();
         self.surface.draw(self.scale(), |p, w, h| {
             p.clear(self.theme.back);
             self.draw_pages(p, &mut spots);
             p.clip(Area::new(SIDE, 0.0, w - SIDE, h), || self.draw_rows(p, w, h, &mut spots));
+            self.draw_note(p, w, h, &mut spots);
             if let Some((y, long)) = self.scroll_mark(h) {
                 let wide = if self.dragging.is_some() { 6.0 } else { 3.0 };
                 let mark = Area::new(w - 2.0 - wide, y, wide, long);
@@ -348,7 +450,7 @@ impl SettingsWindow {
 
     fn draw_rows(&self, p: &Painter, w: f32, h: f32, spots: &mut Vec<(Area, Spot)>) {
         let theme = &self.theme;
-        let (x, width) = (SIDE + 8.0, w - SIDE - 8.0 - EDGE);
+        let (x, width) = (SIDE + 8.0, rows_width(w));
         let mut y = 20.0 - self.scroll;
         let name =
             PAGES.iter().find(|(page, ..)| *page == self.page).map_or("", |(_, name, _)| name);
@@ -365,21 +467,48 @@ impl SettingsWindow {
             // Out of sight, only where the control is matters, for the Tab key.
             if area.y < h && area.y + area.h > 0.0 {
                 p.fill(area, 6.0, theme.row);
+                let is_switch = matches!(row.control, Control::Switch(..));
+                if is_switch && self.hot == Some(Spot::Row(i, 0)) {
+                    p.fill(area, 6.0, theme.hover.fade(0.5));
+                }
             }
-            let used = self.draw_control(p, i, row, area, spots);
-            let text = Area::new(x + 18.0, area.y, (width - used - 52.0).max(80.0), area.h);
+            self.draw_control(p, i, row, area, spots);
+            let text = Area::new(x + 18.0, area.y, row.text_width(width), area.h);
             if row.about.is_empty() {
                 p.text(&row.title, text, 14.0, 400, theme.text);
             } else {
-                let middle = area.y + area.h / 2.0;
-                let title = Area::new(text.x, middle - 22.0, text.w, 22.0);
-                p.text(&row.title, title, 14.0, 400, theme.text);
-                p.text(&row.about, Area::new(text.x, middle, text.w, 20.0), 12.0, 400, theme.faint);
+                let top = area.y + (area.h - 24.0 - row.about_height) / 2.0;
+                p.text(&row.title, Area { y: top, h: 22.0, ..text }, 14.0, 400, theme.text);
+                let about = Area { y: top + 24.0, h: row.about_height, ..text };
+                p.text_wrapped(&row.about, about, SMALL, theme.faint);
             }
         }
     }
 
-    /// Draws a control at the right edge of its row, and says how wide it is.
+    /// The bar that says what was just done, above the rows at the bottom.
+    fn draw_note(&self, p: &Painter, w: f32, h: f32, spots: &mut Vec<(Area, Spot)>) {
+        let (Some(note), theme) = (&self.note, &self.theme) else {
+            return;
+        };
+        let bar = Area::new(SIDE + 8.0, h - BAR - 12.0, rows_width(w), BAR);
+        p.fill(bar, 6.0, theme.panel);
+        p.fill(bar, 6.0, theme.hover);
+        p.frame(bar, 6.0, theme.border, 1.0);
+        let mut text = bar.inset(18.0, 0.0);
+        if note.undo.is_some() {
+            let width = button_width("Undo");
+            let top = bar.y + (BAR - CONTROL) / 2.0;
+            let area = Area::new(bar.x + bar.w - 18.0 - width, top, width, CONTROL);
+            let back = if self.hot == Some(Spot::Undo) { theme.hover } else { theme.field };
+            p.fill(area, 5.0, back);
+            p.text_center("Undo", area, 13.0, 400, theme.text);
+            spots.push((area, Spot::Undo));
+            text.w -= width + 12.0;
+        }
+        p.text(&note.text, text, 13.0, 400, theme.text);
+    }
+
+    /// Draws a control at the right edge of its row.
     fn draw_control(
         &self,
         p: &Painter,
@@ -387,13 +516,12 @@ impl SettingsWindow {
         row: &Row,
         area: Area,
         spots: &mut Vec<(Area, Spot)>,
-    ) -> f32 {
+    ) {
         let theme = &self.theme;
         let (right, top) = (area.x + area.w - 18.0, area.y + (area.h - CONTROL) / 2.0);
         let place = |from_right: f32, width| Area::new(right - from_right, top, width, CONTROL);
         let is_hot = |part| self.hot == Some(Spot::Row(index, part));
         let back = |part| if is_hot(part) { theme.hover } else { theme.field };
-        let button_width = |label: &str| draw::measure(label, 13.0, 400) + 28.0;
         let button = |label: &str, part: usize| {
             let width = button_width(label);
             let area = place(width, width);
@@ -402,42 +530,33 @@ impl SettingsWindow {
             (area, Spot::Row(index, part))
         };
         match &row.control {
-            Control::None | Control::Header => 0.0,
+            Control::None | Control::Header => {}
             Control::Switch(on, _) => {
-                let area = place(88.0, 88.0);
-                let label = Area { w: 36.0, ..area };
+                let label = Area { w: 36.0, ..place(88.0, 88.0) };
                 p.text(if *on { "On" } else { "Off" }, label, 13.0, 400, theme.text);
                 p.switch(Area::new(right - 44.0, top + 5.0, 44.0, 20.0), *on, is_hot(0), theme);
+                // The whole row, which is easier to hit.
                 spots.push((area, Spot::Row(index, 0)));
-                88.0
             }
             Control::Choice(options) => {
-                let widths: Vec<f32> =
-                    options.iter().map(|(name, ..)| button_width(name)).collect();
-                let all = widths.iter().map(|w| w + 4.0).sum::<f32>() - 4.0;
-                let mut left = all;
-                for (part, ((name, chosen, _), width)) in options.iter().zip(widths).enumerate() {
+                let mut left = row.control.width();
+                for (part, (name, chosen, _)) in options.iter().enumerate() {
+                    let width = button_width(name);
                     let area = place(left, width);
-                    left -= width + 4.0;
+                    left -= width + GAP;
                     p.fill(area, 5.0, if *chosen { theme.accent } else { back(part) });
                     let ink = if *chosen { theme.on_accent } else { theme.text };
                     p.text_center(name, area, 13.0, 400, ink);
                     spots.push((area, Spot::Row(index, part)));
                 }
-                all
             }
-            Control::Button(label, _) => {
-                let spot = button(label, 0);
-                spots.push(spot);
-                spot.0.w
-            }
+            Control::Button(label, _) => spots.push(button(label, 0)),
             Control::Word => {
                 let add = button("Add", 1);
-                let area = place(add.0.w + 6.0 + 240.0, 240.0);
+                let area = place(add.0.w + 6.0 + WORD, WORD);
                 let has_focus = self.writes() && unsafe { GetFocus() } == self.window;
                 textbox::draw(p, &self.word, area, theme, has_focus);
                 spots.extend([(area, Spot::Row(index, 0)), add]);
-                add.0.w + 246.0
             }
             Control::Shortcut(keys) => {
                 let area = place(210.0, 174.0);
@@ -459,7 +578,6 @@ impl SettingsWindow {
                 }
                 p.icon('\u{E711}', off, 10.0, theme.faint);
                 spots.extend([(area, Spot::Row(index, 0)), (off, Spot::Row(index, 1))]);
-                210.0
             }
         }
     }
@@ -473,7 +591,26 @@ impl SettingsWindow {
     }
 
     fn spot_at(&self, x: f32, y: f32) -> Option<Spot> {
-        self.spots.iter().find(|(area, _)| area.contains(x, y)).map(|(_, spot)| *spot)
+        // The bar at the bottom lies on top of the rows, and comes last. The rest of it is nothing.
+        let (_, height) = self.size();
+        let is_on_bar = self.note.is_some() && x >= SIDE && y >= height - BAR - 12.0;
+        let hit = |(area, spot): &&(Area, Spot)| {
+            area.contains(x, y) && (!is_on_bar || *spot == Spot::Undo)
+        };
+        self.spots.iter().find(hit).map(|(_, spot)| *spot)
+    }
+
+    fn is_word(&self, spot: Spot) -> bool {
+        let Spot::Row(i, 0) = spot else {
+            return false;
+        };
+        self.rows.get(i).is_some_and(|row| matches!(row.control, Control::Word))
+    }
+
+    /// Whether the mouse is where text is written.
+    pub fn is_over_text(&self, at: (i32, i32)) -> bool {
+        let (x, y) = self.point(at);
+        self.spot_at(x, y).is_some_and(|spot| self.is_word(spot))
     }
 
     fn point(&self, (x, y): (i32, i32)) -> (f32, f32) {
@@ -482,6 +619,7 @@ impl SettingsWindow {
     }
 
     pub fn mouse_moved(&mut self, at: Option<(i32, i32)>) {
+        self.mouse = at;
         let at = at.map(|at| self.point(at));
         if let (Some((_, y)), Some(held)) = (at, self.dragging) {
             let (_, height) = self.size();
@@ -515,9 +653,7 @@ impl SettingsWindow {
             return self.mouse_moved(Some(at));
         }
         self.focus = None;
-        let is_word =
-            |spot| matches!(spot, Spot::Row(i, 0) if matches!(self.rows[i].control, Control::Word));
-        if self.spot_at(x, y).is_some_and(is_word) {
+        if self.spot_at(x, y).is_some_and(|spot| self.is_word(spot)) {
             textbox::point(&mut self.word, x, is_held(VK_SHIFT));
             if twice {
                 let (from, until) = self.word.word_at(self.word.caret());
@@ -536,10 +672,7 @@ impl SettingsWindow {
         }
         let (x, y) = self.point(at);
         let spot = self.spot_at(x, y);
-        if self.recording
-            && !matches!(spot, Some(Spot::Row(..)))
-            && !matches!(spot, Some(Spot::Page(_)))
-        {
+        if self.recording && spot.is_none() {
             return self.stop_recording(facts);
         }
         self.press(spot?, facts)
@@ -548,12 +681,19 @@ impl SettingsWindow {
     pub fn wheel(&mut self, lines: f32) {
         self.scroll -= lines * 48.0;
         self.paint();
+        // Something else is under the mouse now.
+        let hot = self.mouse.map(|at| self.point(at)).and_then(|(x, y)| self.spot_at(x, y));
+        if hot != self.hot {
+            self.hot = hot;
+            self.paint();
+        }
     }
 
     /// Does what a click on a spot does.
     fn press(&mut self, spot: Spot, facts: &Facts) -> Option<Act> {
         let was_recording = self.recording;
         let act = match spot {
+            Spot::Undo => self.note.take().and_then(|note| note.undo),
             Spot::Page(i) => {
                 self.open_page(PAGES[i].0, facts);
                 None
@@ -562,7 +702,7 @@ impl SettingsWindow {
                 Control::None | Control::Header => None,
                 Control::Switch(_, act) | Control::Button(_, act) => Some(act.clone()),
                 Control::Choice(options) => options.get(part).map(|(.., act)| act.clone()),
-                Control::Word if part == 1 => self.add_word(),
+                Control::Word if part == 1 => self.add_word(facts),
                 Control::Word => None,
                 Control::Shortcut(_) => {
                     self.trouble = None;
@@ -587,12 +727,23 @@ impl SettingsWindow {
         was.then_some(Act::Record(false))
     }
 
-    fn add_word(&mut self) -> Option<Act> {
+    fn add_word(&mut self, facts: &Facts) -> Option<Act> {
         let word = self.word.as_str().trim().to_owned();
         self.word.clear();
         self.focus = None;
-        self.paint();
-        (!word.is_empty()).then_some(Act::AddWord(word))
+        if facts.words.contains(&word) {
+            self.tell(format!("“{word}” is in your dictionary already"), None);
+        }
+        self.update(facts, self.theme);
+        (!word.is_empty() && !facts.words.contains(&word)).then_some(Act::AddWord(word))
+    }
+
+    /// Opens the page this many places further down.
+    fn turn_page(&mut self, by: usize, facts: &Facts) -> usize {
+        let now = PAGES.iter().position(|(page, ..)| *page == self.page).unwrap_or(0);
+        let next = (now + by) % PAGES.len();
+        self.open_page(PAGES[next].0, facts);
+        next
     }
 
     /// Takes a key. None when it means nothing here, so that Windows gets it.
@@ -605,13 +756,32 @@ impl SettingsWindow {
         }
         let writes = self.writes();
         let act = match key {
+            VK_TAB if is_held(VK_CONTROL) => {
+                let by = if is_held(VK_SHIFT) { PAGES.len() - 1 } else { 1 };
+                self.turn_page(by, facts);
+                None
+            }
+            VK_UP | VK_DOWN if matches!(self.focus, Some(Spot::Page(_))) => {
+                let by = if key == VK_UP { PAGES.len() - 1 } else { 1 };
+                let page = self.turn_page(by, facts);
+                self.focus = Some(Spot::Page(page));
+                self.paint();
+                None
+            }
+            VK_Z if is_held(VK_CONTROL)
+                && self.word.as_str().is_empty()
+                && self.note.as_ref().is_some_and(|note| note.undo.is_some()) =>
+            {
+                self.press(Spot::Undo, facts)
+            }
             VK_TAB => {
                 self.move_focus(is_held(VK_SHIFT));
                 None
             }
-            VK_RETURN if writes => self.add_word(),
+            VK_RETURN if writes => self.add_word(facts),
             _ if writes && textbox::key(&mut self.word, key) => {
-                self.paint();
+                // The list shows only the words that fit.
+                self.update(facts, self.theme);
                 None
             }
             VK_RETURN | VK_SPACE if !writes => self.focus.and_then(|spot| self.press(spot, facts)),
@@ -681,7 +851,7 @@ impl SettingsWindow {
         Some(Act::Shortcut(Some(shortcut)))
     }
 
-    pub fn character(&mut self, unit: u16) {
+    pub fn character(&mut self, unit: u16, facts: &Facts) {
         let units = [self.half.take().unwrap_or(0), unit];
         if (0xD800..0xDC00).contains(&unit) {
             self.half = Some(unit);
@@ -692,7 +862,8 @@ impl SettingsWindow {
             return;
         };
         if self.writes() && !self.recording && self.word.type_char(c) {
-            self.paint();
+            self.scroll = 0.0;
+            self.update(facts, self.theme);
         }
     }
 
@@ -719,6 +890,11 @@ impl SettingsWindow {
     }
 }
 
+/// How wide the rows are in a window of this width.
+fn rows_width(window: f32) -> f32 {
+    window - SIDE - 8.0 - EDGE
+}
+
 /// Names in a sentence, without the later ones when there are many.
 fn list(names: &[String]) -> String {
     match names {
@@ -727,6 +903,38 @@ fn list(names: &[String]) -> String {
         [one, two] => format!("{one} and {two}"),
         [one, two, rest @ ..] => format!("{one}, {two} and {} more", rest.len()),
     }
+}
+
+fn auto_correct(facts: &Facts) -> Vec<Row> {
+    let is_on = facts.settings.auto_correct;
+    let mut rows = vec![
+        row(
+            "Correct mistakes automatically",
+            "Fixes words as you type and grammar after each sentence. Changes only what is certainly \
+             wrong. Ctrl+Z takes a correction back",
+            Control::Switch(is_on, Act::Auto),
+        ),
+        header("Last corrections"),
+    ];
+    if facts.corrections.is_empty() {
+        let about = "What Oopskey corrects by itself shows up here, until you quit it";
+        rows.push(row("Nothing yet", about, Control::None));
+        return rows;
+    }
+    rows.extend(facts.corrections.iter().rev().map(|correction| {
+        let right = match correction.right.as_str() {
+            "" => "nothing",
+            right => right,
+        };
+        let title = format!("{} → {right}", correction.wrong);
+        row(&title, "", Control::Button("Never again", Act::Never(correction.clone())))
+    }));
+    rows.push(row(
+        "Clear this list",
+        "It is kept in memory only, and gone when you quit Oopskey",
+        Control::Button("Clear", Act::ForgetCorrections),
+    ));
+    rows
 }
 
 fn apps(facts: &Facts) -> Vec<Row> {
@@ -738,7 +946,7 @@ fn apps(facts: &Facts) -> Vec<Row> {
     };
     let mut rows = vec![
         row("Pause in games", about_games, Control::Switch(games, Act::Games)),
-        row("Apps left alone", "", Control::Header),
+        header("Apps left alone"),
         row(
             "Leave another app alone",
             "Oopskey reads and changes nothing in the apps on this list",
@@ -746,37 +954,43 @@ fn apps(facts: &Facts) -> Vec<Row> {
         ),
     ];
     let mut apps = facts.settings.excluded_apps.clone();
-    apps.sort_by_key(|app| app.to_lowercase());
+    apps.sort_by_key(|app| names::app(app).to_lowercase());
     rows.extend(apps.iter().map(|app| {
-        row(crate::app::short_name(app), "", Control::Button("Remove", Act::Include(app.clone())))
+        row(&names::app(app), "", Control::Button("Remove", Act::ToggleApp(app.clone())))
     }));
     rows
 }
 
-fn dictionary(facts: &Facts) -> Vec<Row> {
+fn dictionary(facts: &Facts, wanted: &str) -> Vec<Row> {
+    let wanted = wanted.trim();
+    let fits = |text: &str| text.to_lowercase().contains(&wanted.to_lowercase());
     let mut rows = vec![
-        row("Add a word", "It is never marked as a mistake again", Control::Word),
+        row("Add or find a word", "Your words are never marked as mistakes", Control::Word),
         row(
             "Edit as a text file",
             "One word on each line, for many changes at once",
             Control::Button("Open", Act::OpenDictionary),
         ),
-        row("Your words", "", Control::Header),
+        header(&format!("Your words ({})", facts.words.len())),
     ];
+    let mut words: Vec<&String> = facts.words.iter().filter(|word| fits(word)).collect();
     if facts.words.is_empty() {
         rows.push(row("No words yet", "", Control::None));
+    } else if words.is_empty() {
+        rows.push(row(&format!("None with “{wanted}”. Enter adds it"), "", Control::None));
     }
-    let mut words: Vec<&String> = facts.words.iter().collect();
     words.sort_by_key(|word| word.to_lowercase());
     rows.extend(
         words
             .into_iter()
             .map(|word| row(word, "", Control::Button("Remove", Act::RemoveWord(word.clone())))),
     );
-    if !facts.ignored.is_empty() {
-        rows.push(row("Ignored suggestions", "", Control::Header));
+    let ignored: Vec<&String> =
+        facts.ignored.iter().filter(|key| fits(key.trim_start_matches("spelling\t"))).collect();
+    if !ignored.is_empty() {
+        rows.push(header("Ignored suggestions"));
     }
-    rows.extend(facts.ignored.iter().map(|key| {
+    rows.extend(ignored.into_iter().map(|key| {
         // See Issue::ignore_key.
         let (title, about) = match key.split_once('\t') {
             Some(("spelling", word)) => (word, "Not marked as misspelled".to_owned()),
@@ -796,7 +1010,7 @@ fn general(facts: &Facts) -> Vec<Row> {
     vec![
         row("Theme", "System follows the light or dark mode of Windows", Control::Choice(looks)),
         row("Start with Windows", "", Control::Switch(facts.startup, Act::Startup)),
-        row("About", "", Control::Header),
+        header("About"),
         row(
             concat!("Oopskey ", env!("CARGO_PKG_VERSION")),
             "Works on this PC only and never connects to the internet",

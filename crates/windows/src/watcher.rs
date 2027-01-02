@@ -62,8 +62,6 @@ pub enum Command {
         index: usize,
         replacement: String,
     },
-    Ignore(Issue),
-    Learn(String),
     Configure(Settings),
     Pause(bool),
     /// The dictionary or the ignore list has changed.
@@ -106,6 +104,11 @@ pub struct View {
 
 pub type SharedView = Arc<Mutex<View>>;
 
+/// What was corrected automatically, the latest last. Only in memory, and never more than the last few.
+pub type Corrections = Arc<Mutex<Vec<Correction>>>;
+/// How many that are.
+const MOST_LISTED: usize = 20;
+
 pub struct Watcher {
     reader: Reader,
     checker: Checker,
@@ -113,6 +116,7 @@ pub struct Watcher {
     settings: Settings,
     paused: bool,
     view: SharedView,
+    corrections: Corrections,
     notify: Box<dyn Fn()>,
     /// To be told about spaces.
     commands: Sender<Command>,
@@ -130,6 +134,8 @@ pub struct Watcher {
     auto: AutoCorrect,
     /// The last correction and when it was made, until the field shows it.
     expected: Option<(Made, Instant)>,
+    /// What that changed.
+    making: Option<Correction>,
     /// The correction that was taken back, until what came back is no longer selected.
     returned: Option<(Correction, Instant)>,
     /// The window with the field that `auto` knows, and when it was last looked at.
@@ -161,7 +167,7 @@ pub struct Watcher {
 impl Watcher {
     pub fn run(
         (sender, commands): (Sender<Command>, Receiver<Command>),
-        view: SharedView,
+        (view, corrections): (SharedView, Corrections),
         store: Store,
         settings: Settings,
         notify: Box<dyn Fn()>,
@@ -175,6 +181,7 @@ impl Watcher {
             settings,
             paused: false,
             view,
+            corrections,
             notify,
             commands: sender,
             last_space: Instant::now(),
@@ -188,6 +195,7 @@ impl Watcher {
             looked: Instant::now(),
             auto: AutoCorrect::default(),
             expected: None,
+            making: None,
             returned: None,
             last: None,
             keys: None,
@@ -243,14 +251,6 @@ impl Watcher {
                     field.apply(issue, range.as_ref(), &replacement);
                 }
             }
-            Command::Ignore(issue) => {
-                let _ = self.store.ignore(&issue.ignore_key());
-                self.checker.set_ignored(self.store.ignored());
-            }
-            Command::Learn(word) => {
-                let _ = self.store.add_word(&word);
-                self.checker.set_words(self.store.words());
-            }
             Command::Configure(settings) => {
                 self.checker.configure(&settings);
                 self.settings = settings;
@@ -297,6 +297,7 @@ impl Watcher {
         let (new, old) = (correction.right.chars().count(), correction.wrong.chars().count());
         self.auto.follow(&field.text);
         self.settled = field.caret.map(|caret| (pressed, caret + new - old));
+        self.making = Some(correction.clone());
         self.expected = Some((self.auto.made(correction), Instant::now()));
         self.text_changed = Instant::now();
         true
@@ -467,6 +468,7 @@ impl Watcher {
         if let Some((made, since)) = &self.expected {
             if made.is_in(&field.text) {
                 self.failures = 0;
+                self.list();
                 // What is typed from here on is taken back on its own.
                 system::end_undo_step();
             } else if since.elapsed() < ARRIVAL && !field.text.trim().is_empty() {
@@ -483,6 +485,7 @@ impl Watcher {
         }
         self.auto.expect_letters(self.fresh);
         if let Some(correction) = self.auto.follow(&field.text) {
+            self.unlist(&correction);
             self.returned = Some((correction, Instant::now()));
         }
         // A busy app may say where the caret is only later, and the letters still count then.
@@ -525,7 +528,25 @@ impl Watcher {
                     (correction.right.chars().count(), correction.wrong.chars().count());
                 *place = (*place + new).saturating_sub(old);
             }
+            self.making = Some(correction.clone());
             self.expected = Some((self.auto.made(correction), Instant::now()));
+        }
+    }
+
+    /// Lists the last correction, now that the field shows it.
+    fn list(&mut self) {
+        let mut listed = self.corrections.lock().unwrap();
+        listed.extend(self.making.take());
+        let extra = listed.len().saturating_sub(MOST_LISTED);
+        listed.drain(..extra);
+    }
+
+    /// Takes a correction that the person took back off the list.
+    fn unlist(&self, taken_back: &Correction) {
+        let mut listed = self.corrections.lock().unwrap();
+        let is_it = |c: &Correction| (&c.wrong, &c.right) == (&taken_back.wrong, &taken_back.right);
+        if let Some(index) = listed.iter().rposition(is_it) {
+            listed.remove(index);
         }
     }
 
@@ -547,8 +568,9 @@ impl Watcher {
             }
             if self.is_up_to_date(pressed, caret) {
                 self.pressed = pressed;
-                if let Some(text) = self.auto.follow(&now.text) {
-                    self.returned = Some((text, Instant::now()));
+                if let Some(correction) = self.auto.follow(&now.text) {
+                    self.unlist(&correction);
+                    self.returned = Some((correction, Instant::now()));
                     return None;
                 }
                 let correction = self.auto.next(&mut self.checker, caret, false)?;

@@ -10,6 +10,7 @@ mod draw;
 mod hold;
 mod keys;
 mod menu;
+mod names;
 mod overlay;
 mod popup;
 pub mod reader;

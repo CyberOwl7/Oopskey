@@ -12,6 +12,8 @@ pub enum Action {
     Fix(String),
     Learn,
     Ignore,
+    /// Show the next mistake. Only where the mouse can't go to it.
+    Next,
 }
 
 struct Row {
@@ -31,6 +33,12 @@ pub struct Card {
     pub caret: Option<usize>,
     rows: Vec<Row>,
     message: Area,
+    /// What the card says above the suggestions.
+    text: String,
+    /// Which mistake this is, and of how many.
+    place: (usize, usize),
+    /// The line at the bottom that explains the keys.
+    footer: Area,
     hot: Option<usize>,
     scale: f32,
     theme: Theme,
@@ -39,13 +47,19 @@ pub struct Card {
 
 const WIDTH: f32 = 260.0;
 const EDGE: f32 = 12.0;
+const FOOTER: f32 = 26.0;
 
 impl Card {
+    /// `place` says which mistake this is, and of how many. `is_marked` says whether the text has an
+    /// underline that shows which words are meant.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         generation: u64,
         index: usize,
         issue: Issue,
         by_key: bool,
+        place: (usize, usize),
+        is_marked: bool,
         caret: Option<usize>,
         window: HWND,
         theme: Theme,
@@ -61,6 +75,14 @@ impl Card {
             add(Action::Learn, "Add to dictionary");
         }
         add(Action::Ignore, "Ignore");
+        if !is_marked && place.1 > 1 {
+            add(Action::Next, &format!("Next mistake ({} of {})", place.0, place.1));
+        }
+        let text = if is_marked {
+            issue.message.clone()
+        } else {
+            format!("“{}”: {}", issue.text.trim(), issue.message)
+        };
         Self {
             generation,
             index,
@@ -69,7 +91,11 @@ impl Card {
             caret,
             rows,
             message: Area::default(),
-            hot: None,
+            text,
+            place,
+            footer: Area::default(),
+            // Enter takes the best one.
+            hot: by_key.then_some(0),
             scale: 1.0,
             theme,
             surface: Surface::new(window),
@@ -83,7 +109,7 @@ impl Card {
         let px = |v: f32| (v * self.scale).round() as i32;
 
         let room = WIDTH - 2.0 * EDGE;
-        self.message = Area::new(EDGE, EDGE, room, draw::height(&self.issue.message, 12.0, room));
+        self.message = Area::new(EDGE, EDGE, room, draw::height(&self.text, 12.0, room));
         let mut y = self.message.y + self.message.h + 8.0;
         let mut previous_was_fix = false;
         for row in &mut self.rows {
@@ -94,6 +120,10 @@ impl Card {
             row.area = Area::new(4.0, y, WIDTH - 8.0, if is_fix { 32.0 } else { 28.0 });
             y += row.area.h;
             previous_was_fix = is_fix;
+        }
+        if self.by_key {
+            self.footer = Area::new(EDGE, y + 5.0, room, FOOTER - 5.0);
+            y += FOOTER;
         }
         let (width, height) = (px(WIDTH), px(y + 4.0));
 
@@ -126,7 +156,21 @@ impl Card {
         self.rows.iter().position(|r| r.area.contains(x, y))
     }
 
+    /// Goes to the row above or below with the keyboard.
+    pub fn step(&mut self, down: bool) {
+        let count = self.rows.len();
+        let now = self.hot.unwrap_or(0);
+        self.hot = Some((now + if down { 1 } else { count - 1 }) % count);
+        self.paint();
+    }
+
+    pub fn hot(&self) -> Option<usize> {
+        self.hot
+    }
+
     pub fn set_hot(&mut self, window: HWND, row: Option<usize>) {
+        // With the keyboard, one of them always is.
+        let row = if self.by_key { row.or(self.hot) } else { row };
         if row != self.hot {
             self.hot = row;
             self.paint();
@@ -145,7 +189,7 @@ impl Card {
             let message = self.message;
             let mark = Area::new(4.0, message.y + 1.0, 3.0, message.h - 2.0);
             p.fill(mark, 1.5, Rgba(r, g, b, 1.0));
-            p.text_wrapped(&self.issue.message, message, 12.0, theme.faint);
+            p.text_wrapped(&self.text, message, 12.0, theme.faint);
             let mut previous_was_fix = false;
             for (i, row) in self.rows.iter().enumerate() {
                 let is_fix = matches!(row.action, Action::Fix(_));
@@ -170,6 +214,13 @@ impl Card {
                 } else {
                     p.text(&row.label, text, 13.0, 400, theme.faint);
                 }
+            }
+            if self.by_key {
+                let line = Area { y: self.footer.y - 1.0, h: 1.0, ..self.footer };
+                p.fill(line, 0.0, theme.border);
+                p.text("Enter applies, Esc closes", self.footer, 11.0, 400, theme.faint);
+                let (this, all) = self.place;
+                p.text_right(&format!("{this} of {all}"), self.footer, 11.0, theme.faint);
             }
         });
     }

@@ -26,6 +26,8 @@ const CHECK: char = '\u{E73E}';
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pick {
     Check,
+    /// Stop checking for a while.
+    Rest,
     /// Check in this program or leave it alone.
     App(String),
     Auto,
@@ -42,7 +44,7 @@ pub struct Entry {
     pick: Option<Pick>,
     label: String,
     icon: Option<char>,
-    /// The shortcut that does the same.
+    /// On the right: the shortcut that does the same, or more about it.
     keys: String,
 }
 
