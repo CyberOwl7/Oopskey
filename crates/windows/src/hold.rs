@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::sync::mpsc::channel;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -52,9 +53,36 @@ impl Hold {
                 SendInput(&keys, size_of::<INPUT>() as i32);
             }
             let _ = UnhookWindowsHookEx(hook);
+            // One may have come at the very last moment.
+            let keys = WAITING.take();
+            if !keys.is_empty() {
+                SendInput(&keys, size_of::<INPUT>() as i32);
+            }
         });
-        Some(Self { thread: receiver.recv().ok()?, handle: Some(handle) })
+        let hold = Self { thread: receiver.recv().ok()?, handle: Some(handle) };
+        let_others_finish();
+        Some(hold)
     }
+}
+
+/// Another program's hook may still have a key that was pressed before this one was there. Each hook
+/// is asked about one key after the other, so once this one is through, all before it are as well.
+fn let_others_finish() {
+    // It stands for no key, and is only released, never pressed.
+    let nothing = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0xE8),
+                dwFlags: KEYEVENTF_KEYUP,
+                dwExtraInfo: OWN,
+                ..Default::default()
+            },
+        },
+    };
+    unsafe { SendInput(&[nothing], size_of::<INPUT>() as i32) };
+    // From the last hook to the app it is only a step.
+    std::thread::sleep(Duration::from_millis(1));
 }
 
 impl Drop for Hold {
