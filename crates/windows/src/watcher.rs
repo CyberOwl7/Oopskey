@@ -284,6 +284,11 @@ impl Watcher {
             ..before
         };
         let is_same_window = system::foreground().is_some_and(|(window, _)| window == self.window);
+        trace(format_args!(
+            "space, looked {:?} same {is_same_window} waits {}",
+            looked.elapsed(),
+            self.expected.is_some()
+        ));
         if looked.elapsed() > FRESH || !is_same_window || self.expected.is_some() {
             return false;
         }
@@ -291,7 +296,12 @@ impl Watcher {
         let is_quiet = || {
             system::has_space_arrived() && keys.pressed() == pressed && !system::holds_modifier()
         };
-        if !field.correct(&correction, is_quiet) {
+        let sent = field.correct(&correction, is_quiet);
+        trace(format_args!(
+            "at once {correction:?} {sent} now {:?} wanted {pressed:?}",
+            keys.pressed()
+        ));
+        if !sent {
             return false;
         }
         let (new, old) = (correction.right.chars().count(), correction.wrong.chars().count());
@@ -376,6 +386,7 @@ impl Watcher {
         let same_text = same_field && self.field.as_ref().is_some_and(|old| old.text == field.text);
         let is_new = !same_field && !self.returns_to(&field);
         if is_new {
+            trace(format_args!("new field {:?}", field.text));
             self.auto.enter(&field.text);
             self.settled = None;
             self.in_word = None;
@@ -464,6 +475,19 @@ impl Watcher {
 
     /// Corrects a certain mistake that was just typed, if the person wants that and pauses.
     fn auto_correct(&mut self, field: &Field) {
+        trace(format_args!(
+            "look {:?} caret {:?} sel {} pressed {:?} settled {:?} expected {:?} unsuited {} keyless {} fresh {} auto {}",
+            field.text,
+            field.caret,
+            field.has_selection,
+            self.pressed,
+            self.settled,
+            self.expected.as_ref().map(|e| &e.0),
+            self.is_unsuited,
+            self.types_without_keys,
+            self.fresh,
+            self.auto.state()
+        ));
         if let Some((made, since)) = &self.expected {
             if made.is_in(&field.text) {
                 self.failures = 0;
@@ -483,6 +507,7 @@ impl Watcher {
         }
         self.auto.expect_letters(self.fresh);
         if let Some(correction) = self.auto.follow(&field.text) {
+            trace(format_args!("taken back {correction:?}"));
             self.returned = Some((correction, Instant::now()));
         }
         let fresh = std::mem::take(&mut self.fresh);
@@ -501,13 +526,16 @@ impl Watcher {
             return;
         };
         if !self.shows_all_that_was_typed(field, caret) || !field.is_for_prose() {
+            trace(format_args!("behind"));
             return;
         }
         let rests = self.text_changed.elapsed() >= REST;
         let Some(correction) = self.auto.next(&mut self.checker, caret, rests) else {
             return self.prepare(field, caret);
         };
+        trace(format_args!("wants {correction:?}"));
         if system::holds_modifier() {
+            trace(format_args!("modifier"));
             return;
         }
         if correction.length() > MOST_IN_FLOW && !self.no_key_since_look(LULL) {
@@ -517,9 +545,14 @@ impl Watcher {
         let counts_keys = self.keys.is_some() && !self.types_without_keys;
         let hold = if counts_keys { Hold::start_behind_others() } else { Hold::start() };
         let pause = if hold.is_some() { Duration::ZERO } else { BREATH };
-        let Some((field, correction)) = self.catch_up(field, correction) else { return };
+        let Some((field, correction)) = self.catch_up(field, correction) else {
+            trace(format_args!("not caught up"));
+            return;
+        };
         let is_quiet = || self.no_key_since_look(pause) && !system::holds_modifier();
-        if field.correct(&correction, is_quiet) {
+        let sent = field.correct(&correction, is_quiet);
+        trace(format_args!("sent {sent} now {:?}", self.keys.as_ref().map(Keys::pressed)));
+        if sent {
             if let Some((_, place)) = &mut self.settled {
                 let (new, old) =
                     (correction.right.chars().count(), correction.wrong.chars().count());
@@ -664,6 +697,19 @@ impl Watcher {
             drop(shown);
             (self.notify)();
         }
+    }
+}
+
+/// TEMPORARY
+pub fn trace(what: std::fmt::Arguments) {
+    use std::io::Write;
+    use std::sync::LazyLock;
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    let Some(folder) = std::env::var_os("OOPSKEY_SHOTS") else { return };
+    let path = std::path::Path::new(&folder).join("trace.txt");
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
+    if let Ok(mut file) = file {
+        let _ = writeln!(file, "{} {} {what}", std::process::id(), START.elapsed().as_millis());
     }
 }
 

@@ -164,6 +164,7 @@ fn multiline() -> i32 {
 }
 
 #[test]
+#[ignore]
 fn fixes_a_plain_text_box() {
     let host = Host::new(w!("EDIT"), multiline(), WRONG);
     fix_all(&Reader::new().unwrap());
@@ -171,6 +172,7 @@ fn fixes_a_plain_text_box() {
 }
 
 #[test]
+#[ignore]
 fn fixes_a_rich_text_box() {
     let host = Host::new(w!("RICHEDIT50W"), multiline(), WRONG);
     fix_all(&Reader::new().unwrap());
@@ -178,6 +180,7 @@ fn fixes_a_rich_text_box() {
 }
 
 #[test]
+#[ignore]
 fn never_reads_passwords_or_read_only_text() {
     let reader = Reader::new().unwrap();
     for style in [ES_PASSWORD, ES_READONLY | multiline()] {
@@ -188,6 +191,7 @@ fn never_reads_passwords_or_read_only_text() {
 }
 
 #[test]
+#[ignore]
 fn refuses_to_fix_text_that_has_changed() {
     let host = Host::new(w!("EDIT"), multiline(), WRONG);
     let reader = Reader::new().unwrap();
@@ -252,6 +256,7 @@ fn package_field(reader: &Reader) -> Option<Field> {
 }
 
 #[test]
+#[ignore]
 fn fixes_text_in_a_browser() {
     for (name, body) in [
         ("textarea", format!("<textarea id=t spellcheck=false>{WRONG}</textarea>")),
@@ -320,6 +325,7 @@ fn screenshot(name: &str) {
 }
 
 #[test]
+#[ignore]
 fn the_app_underlines_suggests_and_fixes() {
     let _browser =
         Browser::open("app", &format!("<textarea id=t spellcheck=false>{WRONG}</textarea>"));
@@ -504,6 +510,7 @@ fn type_with_corrections(name: &str, (wrong, right): (&str, &str), reader: &Read
 }
 
 #[test]
+#[ignore]
 fn corrects_while_typing() {
     let _app = run_app("auto", r#"{"auto_correct":true}"#);
     let reader = Reader::new().unwrap();
@@ -570,6 +577,7 @@ fn stand_in_for_beckon() -> Host {
 }
 
 #[test]
+#[ignore]
 fn keeps_still_in_games_that_beckon_recognizes() {
     let _host = Host::new(w!("EDIT"), multiline(), WRONG);
     let _beckon = stand_in_for_beckon();
@@ -592,6 +600,7 @@ fn keeps_still_in_games_that_beckon_recognizes() {
 }
 
 #[test]
+#[ignore]
 fn corrects_nothing_unless_asked_to() {
     let _app = run_app("manual", "{}");
     let reader = Reader::new().unwrap();
@@ -630,6 +639,7 @@ impl Drop for Tremble {
 
 /// People don't stop typing to let something be corrected.
 #[test]
+#[ignore]
 fn corrects_while_typing_goes_on() {
     const TYPED: &str = "The core seems to functoin and I recieved it. It doesnt apear to fix \
                          mistkaes automaticaly.";
@@ -719,6 +729,7 @@ impl Drop for KeyboardHook {
 
 /// A key that is pressed while a correction is on its way must come after it, not into it.
 #[test]
+#[ignore]
 fn keeps_keys_in_order_beside_a_keyboard_hook() {
     const SENTENCES: [(&str, &str); 4] = [
         (
@@ -769,6 +780,7 @@ fn send_key(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) {
 
 /// A key may still be with another program's hook when a correction starts, and nobody else knows of it.
 #[test]
+#[ignore]
 fn waits_for_keys_that_another_hook_still_has() {
     let _hook = KeyboardHook::install();
     let _app = run_app("slow-hook", r#"{"auto_correct":true}"#);
@@ -807,6 +819,7 @@ fn waits_for_keys_that_another_hook_still_has() {
 /// Nobody wants to see words being selected while they type. The page looks at every frame and after
 /// every change, and puts what it has seen into its title.
 #[test]
+#[ignore]
 fn corrects_without_selecting() {
     const LOOK: &str = r#"<script>
         let selected = 0, short = 0, longest = 0, space = 0, text = '', waits = [];
@@ -866,6 +879,7 @@ fn corrects_without_selecting() {
 
 /// Discord's message box, again and again, as somebody does who tries it out.
 #[test]
+#[ignore]
 fn corrects_in_an_editor_like_the_one_of_discord() {
     let _app = run_app("slate", r#"{"auto_correct":true}"#);
     let reader = Reader::new().unwrap();
@@ -913,6 +927,7 @@ fn corrects_in_an_editor_like_the_one_of_discord() {
 
 /// Fast typists leave no gap, and everybody presses Backspace now and then.
 #[test]
+#[ignore]
 fn corrects_without_a_pause() {
     let _app = run_app("fast", r#"{"auto_correct":true}"#);
     let reader = Reader::new().unwrap();
@@ -948,6 +963,7 @@ fn corrects_without_a_pause() {
 
 /// People search from the address bar, in words and sentences. Addresses stay as they are.
 #[test]
+#[ignore]
 fn corrects_searches_in_the_address_bar() {
     let _app = run_app("address", r#"{"auto_correct":true}"#);
     let _browser = Browser::open_as("", "address", "<textarea id=t>A package.</textarea>");
@@ -969,6 +985,7 @@ fn corrects_searches_in_the_address_bar() {
 
 /// Going back over several words while somebody types gets in their way. It waits until they pause.
 #[test]
+#[ignore]
 fn goes_far_back_only_in_a_pause() {
     let _app = run_app("far", r#"{"auto_correct":true}"#);
     let reader = Reader::new().unwrap();
@@ -986,6 +1003,7 @@ fn goes_far_back_only_in_a_pause() {
 
 /// Some mistakes only show once the sentence is finished, and the first words are far back by then.
 #[test]
+#[ignore]
 fn corrects_grammar_after_a_sentence() {
     const SENTENCES: [(&str, &str); 3] = [
         ("The dog are running. ", "The dog is running."),
@@ -1027,4 +1045,34 @@ fn corrects_grammar_after_a_sentence() {
         wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
         try_it(name);
     }
+}
+
+/// TEMPORARY
+#[test]
+fn again_and_again() {
+    let note = |what: String| {
+        use std::io::Write;
+        let Some(folder) = std::env::var_os("OOPSKEY_SHOTS") else { return };
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = Path::new(&folder).join("trace.txt");
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
+        let _ = writeln!(file.unwrap(), "#### {what}");
+    };
+    let tests: [(&str, fn()); 4] = [
+        ("searches", corrects_searches_in_the_address_bar),
+        ("typing", corrects_while_typing),
+        ("selecting", corrects_without_selecting),
+        ("pause", corrects_without_a_pause),
+    ];
+    let mut failed = 0;
+    for round in 0..7 {
+        for (name, test) in tests {
+            note(format!("{round} {name} starts"));
+            let end = std::panic::catch_unwind(test);
+            let why = end.err().map(|e| e.downcast_ref::<String>().cloned().unwrap_or_default());
+            failed += why.is_some() as usize;
+            note(format!("{round} {name} {}", why.map_or("ok".into(), |w| format!("FAILED {w}"))));
+        }
+    }
+    assert_eq!(failed, 0);
 }

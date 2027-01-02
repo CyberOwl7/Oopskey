@@ -312,6 +312,14 @@ impl AutoCorrect {
         made
     }
 
+    /// TEMPORARY
+    pub fn state(&self) -> String {
+        format!(
+            "typed {:?} letters {} restarted {} refused {:?} kept {:?} done {:?}",
+            self.typed, self.letters, self.is_restarted, self.refused, self.kept, self.done
+        )
+    }
+
     /// The text of the field as far as this knows.
     pub fn text(&self) -> String {
         self.text.iter().collect()
