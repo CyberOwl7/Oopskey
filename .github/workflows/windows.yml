@@ -83,6 +83,7 @@ jobs:
           New-Item $typing -Force | Out-Null
           Set-ItemProperty $typing EnableSpellchecking 0 -Type DWord
           '{"windows":{"EnableSpellchecking":1}}' | Set-Content "$data\built-in-spellcheck.json"
+          if (-not (Test-Path $run)) { New-Item $run | Out-Null }
           Set-ItemProperty $run Oopskey 'x'
           & cmd /c '"scripts\Uninstall Oopskey.cmd"'
           if ($LASTEXITCODE -ne 0) { exit 1 }
