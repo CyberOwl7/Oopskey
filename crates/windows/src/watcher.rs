@@ -510,9 +510,9 @@ impl Watcher {
             trace(format_args!("taken back {correction:?}"));
             self.returned = Some((correction, Instant::now()));
         }
-        let fresh = std::mem::take(&mut self.fresh);
+        // A busy app may say where the caret is only later, and the letters still count then.
         if let Some(caret) = field.caret {
-            self.auto.typed_before(caret, fresh);
+            self.auto.typed_before(caret, std::mem::take(&mut self.fresh));
         }
         if let Some((correction, since)) = &self.returned {
             // Ctrl is still held from Ctrl+Z at first.

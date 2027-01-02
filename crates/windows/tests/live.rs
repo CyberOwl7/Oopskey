@@ -1065,7 +1065,7 @@ fn again_and_again() {
         ("pause", corrects_without_a_pause),
     ];
     let mut failed = 0;
-    for round in 0..7 {
+    for round in 0..16 {
         for (name, test) in tests {
             note(format!("{round} {name} starts"));
             let end = std::panic::catch_unwind(test);
