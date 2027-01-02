@@ -272,6 +272,10 @@ fn offers_what_is_two_slips_away() {
     for (text, wrong, right) in [
         ("More efficient, more error rebost,", "rebost", "robust"),
         ("Latest build installed and ready obe used?", "obe", "to be"),
+        ("Heizt nur den Handrücken. Zu swacher Druck.", "swacher", "schwacher"),
+        ("Der Weg ist zu smal für uns.", "smal", "schmal"),
+        ("Das ist ein shwerer Koffer.", "shwerer", "schwerer"),
+        ("Ich habe keinen Plaz mehr.", "Plaz", "Platz"),
     ] {
         let found = checker.check(text);
         let issue = found.iter().find(|issue| issue.text == wrong).expect(wrong);
@@ -313,4 +317,39 @@ fn leaves_the_choice_of_an_article_to_the_writer() {
     let settings = Settings { unsure_suggestions: true, ..Default::default() };
     let mut checker = Checker::new(&settings, Layout::Qwertz);
     assert_eq!(checker.check("We definitely need the cat"), []);
+}
+
+/// The network takes these for mistakes.
+#[test]
+fn leaves_messages_about_what_goes_on_alone() {
+    for text in [
+        "It's not correcting on its own.",
+        "It is not correcting on its own. Also more false positives.",
+        "It isn't updating by itself.",
+        "Is it updating automatically?",
+        "hi this is a test.",
+        "Yeah merge all the progress.",
+        "I am in an app called Tobe.",
+    ] {
+        assert_eq!(flagged(text), Vec::<String>::new(), "{text}");
+    }
+    assert!(!flagged("I am interesting in this.").is_empty());
+}
+
+/// Words of the other language are often there on purpose.
+#[test]
+fn leaves_borrowed_words_alone() {
+    for text in [
+        "I think the word \"buch\" means book.",
+        "The German word for book is Buch.",
+        "He felt some schadenfreude about it.",
+        "We took the autobahn to get there.",
+        "I said danke to him and left.",
+        "She is a wunderbar person.",
+        "Ich finde das echt nice von dir.",
+        "Er hat das file gestern gelöscht.",
+        "Ich muss das noch mal checken und dann pushen.",
+    ] {
+        assert_eq!(flagged(text), Vec::<String>::new(), "{text}");
+    }
 }

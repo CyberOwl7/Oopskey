@@ -1,6 +1,6 @@
 //! The worker thread: follows the focused field, checks it and publishes what to mark.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,12 @@ const PAUSE: Duration = Duration::from_millis(1200);
 
 /// The same while somebody types and wants mistakes corrected.
 const TYPING_TICK: Duration = Duration::from_millis(30);
+/// The same right after a space, which finishes a word.
+const SPACE_TICK: Duration = Duration::from_millis(8);
+/// How long that lasts.
+const AFTER_SPACE: Duration = Duration::from_millis(120);
+/// How old the last look at the field may be for a correction without another look.
+const FRESH: Duration = Duration::from_millis(100);
 /// An app that takes this long to say what has the focus did not really answer.
 const BUSY: Duration = Duration::from_millis(500);
 /// How long keys may wait until the field shows what was typed before them. Nobody notices that.
@@ -42,6 +48,11 @@ const AWAY: Duration = Duration::from_secs(3);
 const MOST_FAILURES: usize = 3;
 /// How long an answer about the window in front counts. A game may go full screen later.
 const GAME_CHECK: Duration = Duration::from_secs(2);
+/// How much may be typed again while somebody goes on typing. More than that is seen, and the next keys
+/// would have to wait for it.
+const MOST_IN_FLOW: usize = 12;
+/// After this long without a key, there is time for corrections that are further back.
+const LULL: Duration = Duration::from_millis(600);
 /// How long an app may take to show a correction.
 const ARRIVAL: Duration = PATIENCE;
 
@@ -57,6 +68,18 @@ pub enum Command {
     Pause(bool),
     /// The dictionary or the ignore list has changed.
     Reload,
+    /// The space bar was pressed.
+    Space,
+}
+
+/// What to correct as soon as a space is typed.
+struct Prepared {
+    /// What was pressed before that.
+    pressed: Pressed,
+    /// The field with the space.
+    field: Field,
+    correction: Correction,
+    looked: Instant,
 }
 
 #[derive(Clone, PartialEq)]
@@ -91,6 +114,10 @@ pub struct Watcher {
     paused: bool,
     view: SharedView,
     notify: Box<dyn Fn()>,
+    /// To be told about spaces.
+    commands: Sender<Command>,
+    last_space: Instant,
+    prepared: Option<Prepared>,
     field: Option<Field>,
     found: Vec<(Issue, Option<Range>)>,
     /// Whether `found` belongs to the text that is in the field.
@@ -98,6 +125,8 @@ pub struct Watcher {
     generation: u64,
     text_changed: Instant,
     last_look: Instant,
+    /// When the field was last about to be read.
+    looked: Instant,
     auto: AutoCorrect,
     /// The last correction and when it was made, until the field shows it.
     expected: Option<(Made, Instant)>,
@@ -116,6 +145,8 @@ pub struct Watcher {
     fresh: usize,
     /// What was pressed when a field surely showed everything, and where the caret was then.
     settled: Option<(Pressed, usize)>,
+    /// What was pressed and where the caret was when it was last seen right behind a letter.
+    in_word: Option<(Pressed, usize)>,
     /// How many corrections in a row went wrong.
     failures: usize,
     /// Whether corrections don't work in this field. It gets no more.
@@ -129,7 +160,7 @@ pub struct Watcher {
 
 impl Watcher {
     pub fn run(
-        commands: Receiver<Command>,
+        (sender, commands): (Sender<Command>, Receiver<Command>),
         view: SharedView,
         store: Store,
         settings: Settings,
@@ -145,12 +176,16 @@ impl Watcher {
             paused: false,
             view,
             notify,
+            commands: sender,
+            last_space: Instant::now(),
+            prepared: None,
             field: None,
             found: Vec::new(),
             is_checked: false,
             generation: 0,
             text_changed: Instant::now(),
             last_look: Instant::now(),
+            looked: Instant::now(),
             auto: AutoCorrect::default(),
             expected: None,
             returned: None,
@@ -161,6 +196,7 @@ impl Watcher {
             counted: None,
             fresh: 0,
             settled: None,
+            in_word: None,
             failures: 0,
             is_unsuited: false,
             window: 0,
@@ -171,7 +207,20 @@ impl Watcher {
         loop {
             let types =
                 watcher.settings.auto_correct && watcher.text_changed.elapsed() < IDLE_AFTER;
-            match commands.recv_timeout(if types { TYPING_TICK } else { TICK }) {
+            let tick = if types && watcher.last_space.elapsed() < AFTER_SPACE {
+                SPACE_TICK
+            } else if types {
+                TYPING_TICK
+            } else {
+                TICK
+            };
+            match commands.recv_timeout(tick) {
+                Ok(Command::Space) => {
+                    watcher.last_space = Instant::now();
+                    if watcher.correct_at_once() {
+                        continue;
+                    }
+                }
                 Ok(command) => watcher.obey(command),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -207,13 +256,70 @@ impl Watcher {
                 self.settings = settings;
             }
             Command::Pause(paused) => self.paused = paused,
+            Command::Space => {}
             Command::Reload => {
                 self.checker.set_words(self.store.words());
                 self.checker.set_ignored(self.store.ignored());
             }
         }
         self.field = None;
+        self.prepared = None;
         self.last_look = Instant::now() - 2 * IDLE_TICK;
+    }
+
+    /// Corrects the word that a space has just finished. What to do is known already, so nobody has to
+    /// wait for the field to show the space.
+    fn correct_at_once(&mut self) -> bool {
+        let Some(Prepared { pressed: before, field, correction, looked }) = self.prepared.take()
+        else {
+            return false;
+        };
+        let Some(keys) = self.keys.clone() else { return false };
+        // Nothing but that one space.
+        let pressed = Pressed {
+            letters: before.letters + 1,
+            spaces: before.spaces + 1,
+            after_space: 0,
+            in_a_row: before.in_a_row + 1,
+            ..before
+        };
+        let is_same_window = system::foreground().is_some_and(|(window, _)| window == self.window);
+        if looked.elapsed() > FRESH || !is_same_window || self.expected.is_some() {
+            return false;
+        }
+        let Some(_hold) = Hold::start_behind_others() else { return false };
+        let is_quiet = || {
+            system::has_space_arrived() && keys.pressed() == pressed && !system::holds_modifier()
+        };
+        if !field.correct(&correction, is_quiet) {
+            return false;
+        }
+        let (new, old) = (correction.right.chars().count(), correction.wrong.chars().count());
+        self.auto.follow(&field.text);
+        self.settled = field.caret.map(|caret| (pressed, caret + new - old));
+        self.expected = Some((self.auto.made(correction), Instant::now()));
+        self.text_changed = Instant::now();
+        true
+    }
+
+    /// Finds out what there will be to correct once the word at the caret is finished.
+    fn prepare(&mut self, field: &Field, caret: usize) {
+        let mut around = field.text.chars().skip(caret.saturating_sub(1));
+        let is_word_end = caret > 0
+            && around.next().is_some_and(|c| !c.is_whitespace())
+            && around.next().is_none_or(char::is_whitespace);
+        let Some(pressed) = self.pressed.filter(|_| is_word_end && !self.types_without_keys) else {
+            return;
+        };
+        // From here on, it only counts if the space bar was pressed again.
+        system::has_space_arrived();
+        self.prepared = self.auto.after_space(&mut self.checker, caret).and_then(|correction| {
+            if correction.length() > MOST_IN_FLOW {
+                return None;
+            }
+            let field = field.after_space(caret, &correction)?;
+            Some(Prepared { pressed, field, correction, looked: self.looked })
+        });
     }
 
     fn look(&mut self) {
@@ -242,8 +348,11 @@ impl Watcher {
             return self.clear();
         }
         if self.settings.auto_correct && self.keys.is_none() {
-            self.keys = Keys::watch();
+            let commands = self.commands.clone();
+            self.keys = Keys::watch(move || _ = commands.send(Command::Space));
         }
+        self.prepared = None;
+        self.looked = Instant::now();
         let pressed = self.keys.as_ref().map(Keys::pressed);
         if pressed != self.pressed {
             self.types_without_keys = false;
@@ -269,6 +378,7 @@ impl Watcher {
         if is_new {
             self.auto.enter(&field.text);
             self.settled = None;
+            self.in_word = None;
             self.expected = None;
             self.returned = None;
             // A browser has many sites in one window, and only some of them are difficult.
@@ -320,8 +430,9 @@ impl Watcher {
         let before = std::mem::replace(&mut self.counted, pressed);
         let Some((now, then)) = pressed.zip(before) else { return };
         let is_only_letters = now.others == then.others && now.backspaces == then.backspaces;
-        let letters = if is_only_letters { now.letters - then.letters } else { 0 };
-        self.fresh = if is_new { letters } else { self.fresh + letters };
+        // After a shortcut that led here, only what came behind it was typed here.
+        let letters = (now.letters - then.letters).min(now.in_a_row);
+        self.fresh = if is_new || !is_only_letters { letters } else { self.fresh + letters };
     }
 
     /// Whether this is the field from a moment ago. Browsers make a new one of it at times, or have
@@ -354,15 +465,14 @@ impl Watcher {
     /// Corrects a certain mistake that was just typed, if the person wants that and pauses.
     fn auto_correct(&mut self, field: &Field) {
         if let Some((made, since)) = &self.expected {
-            let text = with_plain_spaces(&field.text);
-            if text.contains(&with_plain_spaces(&made.after)) {
+            if made.is_in(&field.text) {
                 self.failures = 0;
                 // What is typed from here on is taken back on its own.
                 system::end_undo_step();
             } else if since.elapsed() < ARRIVAL && !field.text.trim().is_empty() {
                 // The app may need a moment.
                 return;
-            } else if !text.trim().is_empty() && !text.contains(&with_plain_spaces(&made.before)) {
+            } else if !field.text.trim().is_empty() && !made.is_wrong_in(&field.text) {
                 // It was not taken back, and the message was not sent either.
                 self.failures += 1;
                 if self.failures >= MOST_FAILURES {
@@ -371,12 +481,13 @@ impl Watcher {
             }
             self.expected = None;
         }
+        self.auto.expect_letters(self.fresh);
         if let Some(correction) = self.auto.follow(&field.text) {
             self.returned = Some((correction, Instant::now()));
         }
-        let fresh = std::mem::take(&mut self.fresh);
+        // A busy app may say where the caret is only later, and the letters still count then.
         if let Some(caret) = field.caret {
-            self.auto.typed_before(caret, fresh);
+            self.auto.typed_before(caret, std::mem::take(&mut self.fresh));
         }
         if let Some((correction, since)) = &self.returned {
             // Ctrl is still held from Ctrl+Z at first.
@@ -389,18 +500,22 @@ impl Watcher {
         let Some(caret) = field.caret.filter(|_| is_wanted && !field.has_selection) else {
             return;
         };
-        if !self.shows_all_that_was_typed(caret) || !field.is_for_prose() {
+        if !self.shows_all_that_was_typed(field, caret) || !field.is_for_prose() {
             return;
         }
         let rests = self.text_changed.elapsed() >= REST;
         let Some(correction) = self.auto.next(&mut self.checker, caret, rests) else {
-            return;
+            return self.prepare(field, caret);
         };
         if system::holds_modifier() {
             return;
         }
+        if correction.length() > MOST_IN_FLOW && !self.no_key_since_look(LULL) {
+            return self.prepare(field, caret);
+        }
         // What is typed from here on comes after the correction, so there is no need for a pause.
-        let hold = Hold::start();
+        let counts_keys = self.keys.is_some() && !self.types_without_keys;
+        let hold = if counts_keys { Hold::start_behind_others() } else { Hold::start() };
         let pause = if hold.is_some() { Duration::ZERO } else { BREATH };
         let Some((field, correction)) = self.catch_up(field, correction) else { return };
         let is_quiet = || self.no_key_since_look(pause) && !system::holds_modifier();
@@ -448,13 +563,32 @@ impl Watcher {
 
     /// Whether the field is not behind what was typed. Each letter moved the caret by one since it
     /// was last certain. After a longer pause it is certain again.
-    fn shows_all_that_was_typed(&mut self, caret: usize) -> bool {
+    fn shows_all_that_was_typed(&mut self, field: &Field, caret: usize) -> bool {
+        let has_new_space = self.shows_new_space(field, caret);
         let pause = if self.lacks_letters(caret) { PATIENCE } else { LONG_BREATH };
-        let is_certain = self.is_up_to_date(self.pressed, caret) || self.no_key_since_look(pause);
+        let is_certain = has_new_space
+            || self.is_up_to_date(self.pressed, caret)
+            || self.no_key_since_look(pause);
         if is_certain {
             self.settled = self.pressed.map(|pressed| (pressed, caret));
         }
         is_certain
+    }
+
+    /// Whether the last key was a space, and the field has just got one. Keys arrive in order, so all
+    /// that were pressed before have arrived too. This needs no pause after a click or a shortcut.
+    fn shows_new_space(&mut self, field: &Field, caret: usize) -> bool {
+        let Some(now) = self.pressed else { return false };
+        let last = caret.checked_sub(1).and_then(|at| field.text.chars().nth(at));
+        if last.is_some_and(|c| !c.is_whitespace()) {
+            self.in_word = Some((now, caret));
+        }
+        let Some((then, place)) = self.in_word else { return false };
+        last.is_some_and(char::is_whitespace)
+            && now.after_space == 0
+            && now.spaces == then.spaces + 1
+            && (now.backspaces, now.others) == (then.backspaces, then.others)
+            && caret == place + now.letters - then.letters
     }
 
     /// Whether only some of the letters typed since it was last certain have moved the caret.

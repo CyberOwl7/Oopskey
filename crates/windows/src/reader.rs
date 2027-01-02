@@ -43,6 +43,7 @@ pub struct Field {
     access: Access,
 }
 
+#[derive(Clone)]
 enum Access {
     /// The field can say where each word is on screen.
     Ranges { pattern: IUIAutomationTextPattern, visible: Range },
@@ -104,6 +105,11 @@ impl Field {
                     Some((caret, has_selection)) => (Some(caret), has_selection),
                     None => (None, false),
                 };
+                // The editor of Discord has an invisible character as long as it is empty.
+                let is_empty = text.contains('\u{feff}')
+                    && text.chars().all(|c| matches!(c, '\u{feff}' | '\r' | '\n'));
+                let (text, caret) =
+                    if is_empty { (String::new(), caret.and(Some(0))) } else { (text, caret) };
                 let access = Access::Ranges { pattern, visible };
                 return Some(Self { element, bounds, text, caret, has_selection, access });
             }
@@ -216,9 +222,23 @@ impl Field {
         self.knows_positions() && (!is_address_bar || is_search(&self.text))
     }
 
-    fn is_rich_text(&self) -> bool {
-        let class = unsafe { self.element.CurrentClassName() };
-        class.is_ok_and(|class| string(class).to_lowercase().contains("richedit"))
+    /// The field as it will be once a space has been typed at `caret`, if a `correction` can then be
+    /// made with keys alone, which the app gets in the right order.
+    pub fn after_space(&self, caret: usize, correction: &Correction) -> Option<Self> {
+        if correction.behind > MOST_RETYPED || system::is_text_box(&self.class()) {
+            return None;
+        }
+        let mut text = self.text.clone();
+        text.insert(byte_index(&text, caret), ' ');
+        let (element, access) = (self.element.clone(), self.access.clone());
+        let caret = Some(caret + 1);
+        let field =
+            Self { element, bounds: self.bounds, text, caret, has_selection: false, access };
+        field.is_for_prose().then_some(field)
+    }
+
+    fn class(&self) -> String {
+        unsafe { self.element.CurrentClassName() }.map(string).unwrap_or_default()
     }
 
     /// Corrects what was typed just before the caret, and puts the caret back. `is_quiet` says whether
@@ -231,8 +251,8 @@ impl Field {
         }
     }
 
-    /// Selects from the caret back to the first wrong letter and types all of that again. The fewer
-    /// letters that are, the less there is to see of it.
+    /// Deletes from the caret back to the first wrong letter and types all of that again. Selecting it
+    /// would be easier to take back, but everybody would see it flash.
     fn retype(&self, correction: &Correction, is_quiet: impl Fn() -> bool) -> bool {
         let (wrong, kept) = (correction.wrong.chars().count(), correction.kept());
         let length = wrong - kept + correction.behind;
@@ -241,13 +261,14 @@ impl Field {
         let behind = behind.take(correction.behind).map(|c| if c == '\u{a0}' { ' ' } else { c });
         let right: String = correction.right.chars().skip(kept).chain(behind).collect();
         system::end_undo_step();
-        // Rich text boxes ignore arrow keys that come this fast, but can be told what to change.
-        if self.is_rich_text() {
+        // No keys, nothing to see. Rich text boxes would also ignore arrow keys that come this fast.
+        if system::is_text_box(&self.class()) {
             return system::replace_before_caret(length, &right, is_quiet);
         }
-        let mut keys = vec![key(VK_SHIFT, 0, KEYBD_EVENT_FLAGS(0))];
-        keys.extend((0..length).flat_map(|_| press(VK_LEFT)));
-        keys.push(key(VK_SHIFT, 0, KEYEVENTF_KEYUP));
+        // Moving the caret ends a step of "undo". Without that, taking the correction back would also
+        // take back what was typed before it.
+        let mut keys: Vec<INPUT> = [VK_LEFT, VK_RIGHT].into_iter().flat_map(press).collect();
+        keys.extend((0..length).flat_map(|_| press(VK_BACK)));
         keys.extend(typed(&right));
         // Everything that takes time is done, so the next key can hardly come before these.
         if !is_quiet() {
@@ -285,7 +306,7 @@ impl Field {
             return false;
         };
         let _hold = Hold::start();
-        if self.is_rich_text() && steps == 0 {
+        if system::is_text_box(&self.class()) && steps == 0 {
             return is_quiet() && system::end_selection();
         }
         // The first one only goes to the end of the selection.
@@ -307,7 +328,7 @@ impl Field {
             }
             system::end_undo_step();
             // Rich text boxes ignore arrow keys that come right behind text.
-            let has_arrows = !self.is_rich_text();
+            let has_arrows = !system::is_rich_text_box(&self.class());
             let mut keys = typed(&correction.right);
             if has_arrows {
                 keys.extend((0..correction.behind).flat_map(|_| press(VK_RIGHT)));

@@ -117,7 +117,15 @@ fn tap(key: VIRTUAL_KEY) {
 fn press(keys: &[VIRTUAL_KEY]) {
     let event = |key: VIRTUAL_KEY, flags| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } },
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                // Like a real keyboard says it.
+                wScan: unsafe { MapVirtualKeyW(key.0 as u32, MAPVK_VK_TO_VSC) } as u16,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
     };
     let down = keys.iter().map(|&k| event(k, KEYBD_EVENT_FLAGS(0)));
     let up = keys.iter().rev().map(|&k| event(k, KEYEVENTF_KEYUP));
@@ -139,7 +147,15 @@ fn fix_all(reader: &Reader) {
         let range = field.locate(&issue).expect("the word was not found in the field");
         // A browser may have the text of a new page before it shows it. The app looks again, too.
         wait_for("the word on screen", || (!field.rects(&range).is_empty()).then_some(()));
-        assert!(field.apply(&issue, Some(&range), &issue.fixes[0].replacement), "{issue:?}");
+        // A browser that is busy may not select it in time. Then nothing has changed.
+        let is_fixed = (0..3).any(|_| {
+            let is_fixed = field.apply(&issue, Some(&range), &issue.fixes[0].replacement);
+            if !is_fixed {
+                std::thread::sleep(Duration::from_millis(1000));
+            }
+            is_fixed
+        });
+        assert!(is_fixed, "{issue:?} in {:?}", reader.focused().map(|field| field.text));
     }
 }
 
@@ -366,6 +382,43 @@ fn type_with_gaps(text: &str, gaps: &[u64]) {
             _ => panic!("no key for {letter}"),
         }
         std::thread::sleep(Duration::from_millis(*gap));
+    }
+}
+
+/// Types like people do: each key is held for a while, and the next one is often down before it is up.
+fn type_by_hand(text: &str, gaps: &[u64]) {
+    let send = |key: VIRTUAL_KEY, flags| {
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: key,
+                    wScan: unsafe { MapVirtualKeyW(key.0 as u32, MAPVK_VK_TO_VSC) } as u16,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+    };
+    let mut held = None;
+    for (letter, gap) in text.encode_utf16().zip(gaps.iter().cycle()) {
+        let found = unsafe { VkKeyScanW(letter) };
+        assert_eq!(found >> 8, 0, "only small letters");
+        let key = VIRTUAL_KEY(found as u16 & 0xFF);
+        if held == Some(key) {
+            send(key, KEYEVENTF_KEYUP);
+            held = None;
+        }
+        send(key, KEYBD_EVENT_FLAGS(0));
+        std::thread::sleep(Duration::from_millis(20));
+        if let Some(last) = held.replace(key) {
+            send(last, KEYEVENTF_KEYUP);
+        }
+        std::thread::sleep(Duration::from_millis(gap.saturating_sub(20)));
+    }
+    if let Some(last) = held {
+        send(last, KEYEVENTF_KEYUP);
     }
 }
 
@@ -637,10 +690,13 @@ fn corrects_while_typing_goes_on() {
 /// while there is one, keys that are sent together don't stay together.
 struct KeyboardHook(u32);
 
+/// How many milliseconds the hook takes for each key.
+static HOOK_TAKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2);
+
 impl KeyboardHook {
     fn install() -> Self {
         unsafe extern "system" fn look_at(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(Duration::from_millis(HOOK_TAKES.load(Ordering::Relaxed)));
             unsafe { CallNextHookEx(None, code, w, l) }
         }
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -696,12 +752,172 @@ fn keeps_keys_in_order_beside_a_keyboard_hook() {
     try_it("textarea");
 }
 
+fn send_key(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) {
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                wScan: unsafe { MapVirtualKeyW(key.0 as u32, MAPVK_VK_TO_VSC) } as u16,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+}
+
+/// A key may still be with another program's hook when a correction starts, and nobody else knows of it.
+#[test]
+fn waits_for_keys_that_another_hook_still_has() {
+    let _hook = KeyboardHook::install();
+    let _app = run_app("slow-hook", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let _browser = Browser::open("slow-hook", "<textarea id=t spellcheck=false></textarea>");
+    wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
+    std::thread::sleep(Duration::from_millis(4000));
+    HOOK_TAKES.store(12, Ordering::Relaxed);
+    let mut wanted = String::new();
+    let mut wrong = Vec::new();
+    // The key behind the space comes a little later each time.
+    for gap in (0..24).map(|step| step % 12) {
+        type_with_gaps("It is wierd", &[60]);
+        // The next key is down before the space bar is up.
+        send_key(VK_SPACE, KEYBD_EVENT_FLAGS(0));
+        std::thread::sleep(Duration::from_millis(gap));
+        send_key(VK_T, KEYBD_EVENT_FLAGS(0));
+        send_key(VK_SPACE, KEYEVENTF_KEYUP);
+        send_key(VK_T, KEYEVENTF_KEYUP);
+        std::thread::sleep(Duration::from_millis(60));
+        type_with_gaps("o me. ", &[60]);
+        std::thread::sleep(Duration::from_millis(900));
+        wanted = format!("{wanted} It is weird to me.").trim_start().to_owned();
+        let text = reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+        if text != wanted {
+            wrong.push((gap, text.chars().rev().take(24).collect::<Vec<_>>()));
+            wanted = text;
+        }
+    }
+    HOOK_TAKES.store(2, Ordering::Relaxed);
+    let wrong: Vec<(u64, String)> =
+        wrong.into_iter().map(|(gap, end)| (gap, end.into_iter().rev().collect())).collect();
+    assert!(wrong.is_empty(), "{} of 24: {wrong:?}", wrong.len());
+}
+
+/// Nobody wants to see words being selected while they type. The page looks at every frame and after
+/// every change, and puts what it has seen into its title.
+#[test]
+fn corrects_without_selecting() {
+    const LOOK: &str = r#"<script>
+        let selected = 0, short = 0, longest = 0, space = 0, text = '', waits = [];
+        const words = ['received', 'the ', 'separate'];
+        // Oopskey's own keys have no place on the keyboard.
+        addEventListener('keydown', e => { if (e.code === 'Space') space = performance.now() }, true);
+        const look = frame => {
+            const e = document.activeElement, isBox = 'value' in e;
+            if (e === document.body) return;
+            const count = isBox ? e.selectionEnd - e.selectionStart : `${getSelection()}`.length;
+            text = (isBox ? e.value : e.textContent).replaceAll('\u00a0', ' ');
+            const length = text.length;
+            if (text.includes(words[waits.length]))
+                waits.push(Math.round(performance.now() - space));
+            selected = Math.max(selected, count);
+            if (frame && length < longest) short++;
+            longest = Math.max(longest, length);
+            document.title = `selected ${selected}, ${short} frames with letters missing, ` +
+                `corrected after ${waits} ms`;
+        };
+        for (const event of ['selectionchange', 'keydown', 'input'])
+            document.addEventListener(event, () => look(false), true);
+        const each = () => { look(true); requestAnimationFrame(each) };
+        each();
+    </script>"#;
+    let _app = run_app("unselected", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let title = || unsafe {
+        let mut title = [0u16; 200];
+        let length = GetWindowTextW(GetForegroundWindow(), &mut title) as usize;
+        String::from_utf16_lossy(&title[..length])
+    };
+    let script = include_str!("assets/prosemirror.js");
+    let editor = format!(
+        "<style>#t{{white-space:pre-wrap}}</style><div id=p></div><script>{script}</script>\
+         <script>startEditor(p)</script>"
+    );
+    for (name, body) in [
+        ("unselected-area", "<textarea id=t spellcheck=false></textarea>"),
+        ("unselected-div", "<div id=t contenteditable spellcheck=false></div>"),
+        ("unselected-editor", editor.as_str()),
+    ] {
+        let _browser = Browser::open(name, &format!("{body}{LOOK}"));
+        wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
+        std::thread::sleep(Duration::from_millis(4000));
+        type_with_gaps("We recieved teh seperate box. ", &[60, 40, 80]);
+        std::thread::sleep(Duration::from_millis(2000));
+        let text = reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+        assert_eq!(text, "We received the separate box.", "in {name}");
+        if let Some(folder) = std::env::var_os("OOPSKEY_SHOTS") {
+            let _ = std::fs::create_dir_all(&folder);
+            let _ = std::fs::write(Path::new(&folder).join(format!("{name}.txt")), title());
+        }
+        assert!(title().starts_with("selected 0,"), "{:?} in {name}", title());
+    }
+}
+
+/// Discord's message box, again and again, as somebody does who tries it out.
+#[test]
+fn corrects_in_an_editor_like_the_one_of_discord() {
+    let _app = run_app("slate", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let text = || {
+        let text = reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+        text.replace('\u{feff}', "")
+    };
+    let script = include_str!("assets/slate.js");
+    // React only makes it a moment later.
+    let focus = "let wait=setInterval(()=>{if(window.t){clearInterval(wait);t.focus()}},50)";
+    let body =
+        format!("<div id=p></div><script>{script}</script><script>startSlate(p);{focus}</script>");
+    let _browser = Browser::open("slate", &body);
+    wait_for("the editor", || reader.focused().filter(|field| field.is_for_prose()));
+    std::thread::sleep(Duration::from_millis(4000));
+    let mut wrong = Vec::new();
+    for (round, gaps) in
+        [[90, 70, 120], [140, 100, 180], [60, 50, 70], [90, 70, 120]].iter().enumerate()
+    {
+        for (typed, right) in [
+            ("hi thisi s a test. ", "hi this is a test."),
+            ("we recieved teh seperate box. ", "we received the separate box."),
+            ("teh weather is greatt. ", "the weather is great."),
+        ] {
+            type_by_hand(typed, gaps);
+            std::thread::sleep(Duration::from_millis(1500));
+            let now = text();
+            if now != right {
+                wrong.push(format!("round {round}: {typed:?} became {now:?}"));
+            }
+            if round % 2 == 0 {
+                press(&[VK_CONTROL, VIRTUAL_KEY(b'A' as u16)]);
+                tap(VK_DELETE);
+            } else {
+                for _ in 0..typed.len() + 3 {
+                    tap(VK_BACK);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Fast typists leave no gap, and everybody presses Backspace now and then.
 #[test]
 fn corrects_without_a_pause() {
     let _app = run_app("fast", r#"{"auto_correct":true}"#);
     let reader = Reader::new().unwrap();
     let text = || reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+    let early_ones = std::cell::Cell::new(0);
     let try_it = |name: &str| {
         std::thread::sleep(Duration::from_millis(4000));
         for before in ["", "I received it and then we saw him again. "] {
@@ -711,12 +927,9 @@ fn corrects_without_a_pause() {
             type_in("ed it and then we saw him");
             let early = text();
             let wanted = format!("{before}I received it and then");
-            // A browser may not even show yet what was typed.
-            let is_late = name != "EDIT" && !early.contains("saw");
-            assert!(
-                is_late || early.starts_with(&wanted),
-                "{early:?} right after typing in {name}"
-            );
+            // If the app is slow to show what was typed, the word is too far back by now, and waits for
+            // a pause.
+            early_ones.set(early_ones.get() + early.starts_with(&wanted) as usize);
             type_in(" again. ");
             std::thread::sleep(Duration::from_millis(1500));
             assert_eq!(text(), format!("{wanted} we saw him again."), "in {name}");
@@ -729,6 +942,7 @@ fn corrects_without_a_pause() {
     let _browser = Browser::open("fast", "<textarea id=t spellcheck=false></textarea>");
     wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
     try_it("textarea");
+    assert!(early_ones.get() > 0, "nothing was corrected before the pause");
 }
 
 /// People search from the address bar, in words and sentences. Addresses stay as they are.
@@ -750,6 +964,23 @@ fn corrects_searches_in_the_address_bar() {
         let state = (field.caret, field.has_selection);
         assert_eq!(plain(&field.text), wanted, "{:?} {state:?}", field.text);
     }
+}
+
+/// Going back over several words while somebody types gets in their way. It waits until they pause.
+#[test]
+fn goes_far_back_only_in_a_pause() {
+    let _app = run_app("far", r#"{"auto_correct":true}"#);
+    let reader = Reader::new().unwrap();
+    let text = || reader.focused().map(|field| plain(&field.text)).unwrap_or_default();
+    let _browser = Browser::open("far", "<textarea id=t spellcheck=false></textarea>");
+    wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
+    std::thread::sleep(Duration::from_millis(4000));
+    type_by_hand("it are not correcting this ", &[90, 120, 70]);
+    type_by_hand("because we go on with teh text ", &[90, 120, 70]);
+    let early = text();
+    assert!(early.starts_with("it are not correcting this because"), "{early:?}");
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(text(), "it is not correcting this because we go on with the text");
 }
 
 /// Some mistakes only show once the sentence is finished, and the first words are far back by then.

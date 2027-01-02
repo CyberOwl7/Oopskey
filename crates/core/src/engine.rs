@@ -1,14 +1,18 @@
 //! Flickwort's engine with its German and English data, which are part of the program.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use flickwort_engine::{
-    Context, Engine, Fix, Grammar, Keyboard, Mistake, Net, Reader, Verdict, Words, check,
+    Context, Engine, Fix, FixKind, Grammar, Keyboard, Mistake, Net, Reader, Verdict, Words, check,
     language_of, mend, mistakes, proofread,
 };
 
-use crate::near::{common_words, near_pairs, near_words};
+use crate::near::{common_words, is_one_slip, near_pairs, near_words};
+
+/// German words that people put into English sentences on purpose.
+const BORROWED: &[&str] =
+    &["bitte", "danke", "doch", "genau", "kaputt", "nein", "schnell", "tschüss"];
 
 /// The keyboard that the text was typed on. Slips to a key next to the right one are likelier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,13 +79,19 @@ const GERMAN_WORDS: &str = include_str!("../../../vendor/flickwort/engine/words/
 const ENGLISH_WORDS: &str = include_str!("../../../vendor/flickwort/engine/words/words_en.txt");
 /// How often a word is used that is in most texts. There are a few hundred of them.
 const EVERYDAY: f32 = 5.3;
+/// How often the other word of a pair must be used if one of them is that common.
+const WITH_COMMON: f32 = 4.0;
+/// Words that are used less often are hardly ever right next to a misplaced space.
+const USUAL: f32 = 3.5;
 
 pub struct Engines {
     german: Engine,
     english: Engine,
     grammar: Grammar,
-    /// In small letters, for each language.
-    everyday: [HashSet<String>; 2],
+    /// The words that are not rare, in small letters, and how often they are used. For each language.
+    usual: [HashMap<String, f32>; 2],
+    /// Words that the person added, in small letters.
+    learned: HashSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -101,12 +111,13 @@ impl Engines {
         });
         german.set_keyboard(layout.keyboard());
         english.set_keyboard(layout.keyboard());
-        let everyday = [GERMAN_WORDS, ENGLISH_WORDS].map(|words| common_words(words, EVERYDAY));
-        Self { german, english, grammar, everyday }
+        let usual = [GERMAN_WORDS, ENGLISH_WORDS].map(|words| common_words(words, USUAL));
+        Self { german, english, grammar, usual, learned: HashSet::new() }
     }
 
     /// Words that are right in both languages.
     pub fn learn(&mut self, words: &[String]) {
+        self.learned = words.iter().map(|word| word.to_lowercase()).collect();
         for engine in [&mut self.german, &mut self.english] {
             engine.set_learned(words.iter().map(String::as_str));
         }
@@ -115,7 +126,171 @@ impl Engines {
     /// Whether it is one of the words that are everywhere, like "this".
     pub fn is_everyday(&self, languages: &[Language], word: &str) -> bool {
         let word = word.to_lowercase();
-        languages.iter().any(|language| self.everyday[*language as usize].contains(&word))
+        languages.iter().any(|language| self.often(*language, &word) >= EVERYDAY)
+    }
+
+    /// How often a word in small letters is used, or 0 if it is rare.
+    fn often(&self, language: Language, word: &str) -> f32 {
+        self.usual[language as usize].get(word).copied().unwrap_or(0.0)
+    }
+
+    /// Two words with the space one letter too early or too late, like "thisi s", and what was meant.
+    /// The first language is the one of the line.
+    pub fn misplaced_spaces(
+        &self,
+        languages: &[Language],
+        line: &str,
+    ) -> Vec<(Range<usize>, String)> {
+        let mut words: Vec<Range<usize>> = Vec::new();
+        for (start, word) in words_of(line) {
+            let marks = |c: char| !c.is_alphanumeric();
+            let bare = word.trim_start_matches(marks);
+            let start = start + word.len() - bare.len();
+            words.push(start..start + bare.trim_end_matches(marks).len());
+        }
+        let mut found: Vec<(Range<usize>, String)> = Vec::new();
+        for pair in words.windows(2) {
+            let (left, right) = (&line[pair[0].clone()], &line[pair[1].clone()]);
+            let is_next = matches!(&line[pair[0].end..pair[1].start], " " | "\u{a0}");
+            let is_free = found.last().is_none_or(|(range, _)| range.end <= pair[0].start);
+            if !is_next || !is_free || !(left.chars().chain(right.chars())).all(char::is_alphabetic)
+            {
+                continue;
+            }
+            // A name, most likely, unless the sentence starts here.
+            let before = line[..pair[0].start].trim_end();
+            let is_start = before.is_empty() || before.ends_with(['.', '!', '?', ':']);
+            // "What i sthis" has become "What I sthis" by now.
+            let small = if left == "I" && !is_start { "i" } else { left };
+            if small.starts_with(char::is_uppercase) && !is_start {
+                continue;
+            }
+            // The first words of a line don't always tell its language, so the words may be right in any.
+            let meant = languages
+                .iter()
+                .find_map(|language| self.with_space_moved(*language, languages, small, right));
+            found.extend(meant.map(|meant| (pair[0].start..pair[1].end, meant)));
+        }
+        found
+    }
+
+    fn with_space_moved(
+        &self,
+        language: Language,
+        readers: &[Language],
+        left: &str,
+        right: &str,
+    ) -> Option<String> {
+        // What fits both ways may be meant.
+        let is_right = |reader: Language, word: &str| {
+            let small = word.to_lowercase();
+            let is_letter = word.chars().count() == 1;
+            self.learned.contains(&small)
+                || is_letter && matches!(small.as_str(), "a" | "i")
+                || !is_letter && self.often(reader, &small) > 0.0
+        };
+        let joined = format!("{left}{right}");
+        let small = joined.to_lowercase();
+        // In "ther are", only the first word is wrong.
+        let is_ordinary =
+            |word: &str| word.chars().count() > 1 && self.is_everyday(&[language], word);
+        if is_ordinary(left) || is_ordinary(right) {
+            return None;
+        }
+        if readers.iter().any(|reader| is_right(*reader, left) && is_right(*reader, right))
+            || readers.iter().any(|reader| self.often(*reader, &small) >= WITH_COMMON)
+        {
+            return None;
+        }
+        let share = |word: &str| {
+            let is_letter = word.chars().count() == 1;
+            let is_word = !is_letter || language == Language::English && matches!(word, "a" | "I");
+            if is_word { self.often(language, &word.to_lowercase()) } else { 0.0 }
+        };
+        let last = left.char_indices().next_back()?.0;
+        let first = right.chars().next()?.len_utf8();
+        let later = (&joined[..left.len() + first], &joined[left.len() + first..]);
+        let earlier = (&joined[..last], &joined[last..]);
+        [earlier, later]
+            .into_iter()
+            .filter(|(one, other)| !one.is_empty() && !other.is_empty())
+            .map(|(one, other)| {
+                (share(one).min(share(other)), share(one).max(share(other)), one, other)
+            })
+            .filter(|(least, most, ..)| *least >= WITH_COMMON && *most >= EVERYDAY)
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(.., one, other)| format!("{one} {other}"))
+    }
+
+    /// Words that are only right in another language than the one around them, but one slip away from a
+    /// word of this one, like "buch" in "we had a buch of them".
+    pub fn strays(
+        &self,
+        language: Language,
+        others: &[Language],
+        line: &str,
+    ) -> Vec<(Range<usize>, String)> {
+        let words: Vec<(Range<usize>, &str)> = words_of(line)
+            .map(|(start, word)| {
+                let bare = word.trim_start_matches(|c: char| ",;:(".contains(c));
+                let start = start + word.len() - bare.len();
+                let bare = bare.trim_end_matches(|c: char| ",;:.!?)…".contains(c));
+                (start..start + bare.len(), bare)
+            })
+            .collect();
+        let is_known =
+            |word: &str| self.knows(language, word) || !word.contains(char::is_alphabetic);
+        let is_stray = |at: usize| {
+            let word = words[at].1;
+            word.chars().count() > 3
+                && word.chars().all(char::is_lowercase)
+                && !self.learned.contains(word)
+                && !BORROWED.contains(&word)
+                && !self.knows(language, word)
+                && others.iter().any(|other| *other != language && self.knows(*other, word))
+                // Two words of another language next to each other are there on purpose.
+                && words[at.saturating_sub(2)..(at + 3).min(words.len())]
+                    .iter()
+                    .all(|(_, near)| *near == word || is_known(near))
+        };
+        let strays: Vec<&Range<usize>> =
+            (0..words.len()).filter(|at| is_stray(*at)).map(|at| &words[at].0).collect();
+        if strays.is_empty() || words.iter().filter(|(_, word)| is_known(word)).count() < 4 {
+            return Vec::new();
+        }
+        let fixes = self.proofread(&[language], line);
+        // If the words beside it have to change as well, before or after, it is no slip.
+        let touches = |range: &Range<usize>, at: &Range<usize>| {
+            range != at && range.end + 1 >= at.start && range.start <= at.end + 1
+        };
+        let is_alone = |fix: &Fix| {
+            let at = fix.range.clone();
+            let right = format!("{}{}{}", &line[..at.start], fix.text, &line[at.end..]);
+            let now = at.start..at.start + fix.text.len();
+            fixes.iter().all(|other| !touches(&other.range, &at))
+                && self
+                    .proofread(&[language], &right)
+                    .iter()
+                    .all(|other| !touches(&other.range, &now))
+        };
+        fixes
+            .iter()
+            .filter(|fix| {
+                fix.kind == FixKind::Spelling
+                    && fix.others.is_empty()
+                    && strays.contains(&&fix.range)
+                    && is_one_slip(&line[fix.range.clone()], &fix.text)
+                    && self.often(language, &fix.text.to_lowercase()) >= WITH_COMMON
+                    && is_alone(fix)
+            })
+            .map(|fix| (fix.range.clone(), fix.text.clone()))
+            .collect()
+    }
+
+    /// Whether `word` is an ordinary one with the first letter of the next word behind it, like "thisi".
+    pub fn has_letter_of_next(&self, languages: &[Language], word: &str) -> bool {
+        let Some((at, _)) = word.char_indices().next_back() else { return false };
+        word[..at].chars().count() > 1 && self.is_everyday(languages, &word[..at])
     }
 
     /// The language of the last sentence in `text`. Its letters count too, if most words are unknown.
@@ -123,8 +298,13 @@ impl Engines {
         language_of(&self.engines(languages), text).map(|index| languages[index])
     }
 
-    /// The words that are closest to a misspelled one, best first.
-    pub fn near_words(&self, language: Language, wrong: &str, limit: usize) -> Vec<&'static str> {
+    /// The words that are closest to a misspelled one, best first, and how likely each one is.
+    pub fn near_words(
+        &self,
+        language: Language,
+        wrong: &str,
+        limit: usize,
+    ) -> Vec<(f32, &'static str)> {
         near_words(word_list(language), wrong, limit)
     }
 
@@ -191,6 +371,12 @@ impl Engines {
             Language::English => &self.english,
         }
     }
+}
+
+/// Everything between spaces, and where it starts.
+fn words_of(line: &str) -> impl Iterator<Item = (usize, &str)> {
+    let words = line.split(char::is_whitespace).filter(|word| !word.is_empty());
+    words.map(|word| (word.as_ptr() as usize - line.as_ptr() as usize, word))
 }
 
 fn word_list(language: Language) -> &'static str {

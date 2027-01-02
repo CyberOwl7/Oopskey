@@ -148,6 +148,7 @@ pub fn run() -> Result<()> {
         let _ = SetWindowTextW(settings_window, w!("Oopskey Settings"));
 
         let (commands, inbox) = channel();
+        let worker_commands = commands.clone();
         let shared = SharedView::default();
         let target = main.0 as isize;
         let (worker_view, worker_store, worker_settings) =
@@ -157,6 +158,7 @@ pub fn run() -> Result<()> {
                 let _ = PostMessageW(Some(HWND(target as *mut _)), WM_VIEW, WPARAM(0), LPARAM(0));
             });
             let work = AssertUnwindSafe(|| {
+                let inbox = (worker_commands, inbox);
                 Watcher::run(inbox, worker_view, worker_store, worker_settings, notify)
             });
             // Without this thread nothing gets checked, so don't sit in the tray as if it did.

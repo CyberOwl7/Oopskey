@@ -2,10 +2,10 @@
 //!
 //! Chat apps and browsers tell other programs about a letter a moment after it was typed. Changing
 //! the text in that moment would hit the wrong letters. Only the numbers are kept, never which keys
-//! it were.
+//! it were, apart from how many of them were the space bar. That one ends a word.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -21,11 +21,16 @@ pub const OWN: usize = 0x4F6F_7073;
 #[derive(Default)]
 struct Counts {
     letters: AtomicUsize,
+    spaces: AtomicUsize,
+    after_space: AtomicUsize,
+    in_a_row: AtomicUsize,
     backspaces: AtomicUsize,
     others: AtomicUsize,
     /// When the last one was pressed, as `GetTickCount` has it.
     last: AtomicU32,
     window: AtomicIsize,
+    /// Called right after the space bar was pressed.
+    at_space: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// Asks the window to count all keys that are waiting for it.
@@ -38,6 +43,12 @@ pub struct Keys(Arc<Counts>);
 pub struct Pressed {
     /// Keys that type one character each.
     pub letters: usize,
+    /// How many of these were spaces.
+    pub spaces: usize,
+    /// How many keys of any kind came after the last space.
+    pub after_space: usize,
+    /// How many letters came one after the other, with no other key since.
+    pub in_a_row: usize,
     /// How often Backspace alone was pressed, which takes one character away.
     pub backspaces: usize,
     /// All that may do anything else, such as the arrows.
@@ -45,9 +56,10 @@ pub struct Pressed {
 }
 
 impl Keys {
-    /// Starts to count, on a thread of its own.
-    pub fn watch() -> Option<Self> {
+    /// Starts to count, on a thread of its own, which also calls `at_space` after each space.
+    pub fn watch(at_space: impl Fn() + Send + Sync + 'static) -> Option<Self> {
         let keys = Self(Arc::default());
+        let _ = keys.0.at_space.set(Box::new(at_space));
         let (sender, receiver) = std::sync::mpsc::channel();
         let counts = keys.clone();
         std::thread::spawn(move || unsafe {
@@ -70,6 +82,9 @@ impl Keys {
         unsafe { SendMessageW(window, WM_CATCH_UP, None, None) };
         Pressed {
             letters: self.0.letters.load(Ordering::SeqCst),
+            spaces: self.0.spaces.load(Ordering::SeqCst),
+            after_space: self.0.after_space.load(Ordering::SeqCst),
+            in_a_row: self.0.in_a_row.load(Ordering::SeqCst),
             backspaces: self.0.backspaces.load(Ordering::SeqCst),
             others: self.0.others.load(Ordering::SeqCst),
         }
@@ -107,6 +122,20 @@ impl Counts {
         };
         self.last.store(unsafe { GetTickCount() }, Ordering::SeqCst);
         counter.fetch_add(1, Ordering::SeqCst);
+        if std::ptr::eq(counter, &self.letters) {
+            self.in_a_row.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.in_a_row.store(0, Ordering::SeqCst);
+        }
+        if key.VKey == VK_SPACE.0 && !is_shortcut {
+            self.spaces.fetch_add(1, Ordering::SeqCst);
+            self.after_space.store(0, Ordering::SeqCst);
+            if let Some(at_space) = self.at_space.get() {
+                at_space();
+            }
+        } else {
+            self.after_space.fetch_add(1, Ordering::SeqCst);
+        }
     }
 }
 
