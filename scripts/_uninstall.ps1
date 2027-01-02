@@ -15,14 +15,18 @@ try {
     Set-Location $env:SystemRoot
     if (Test-Path $installed) {
         Write-Host 'Closing Oopskey and putting back the spellcheck of Windows and other programs...'
-        $open = @(& $installed --uninstall)
-        if ($LASTEXITCODE -eq 2) {
+        # PowerShell only waits for a program with windows if it is told to.
+        $names = [IO.Path]::GetTempFileName()
+        $run = Start-Process $installed '--uninstall' -Wait -PassThru -RedirectStandardOutput $names
+        $open = @(Get-Content $names -Encoding UTF8)
+        Remove-Item $names
+        if ($run.ExitCode -eq 2) {
             Write-Host 'X These programs are still open, maybe in the tray. Oopskey turned their own spellcheck'
             Write-Host "  off and can only turn it on again while they are closed: $($open -join ', ')"
             Write-Host '  Quit them, then run this again. Nothing was deleted yet.'
             Finish 1
         }
-        if ($LASTEXITCODE -ne 0) {
+        if ($run.ExitCode -ne 0) {
             Write-Host 'X Oopskey did not quit. Quit it from its icon in the tray, then run this again.'
             Finish 1
         }
