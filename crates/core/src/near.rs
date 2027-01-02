@@ -4,8 +4,6 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-/// Words rarer than this are hardly ever meant. From 0 to 8, one more is ten times as often.
-const RAREST: f32 = 2.6;
 /// How much more often a word must be used to make up for one more wrong letter.
 const PER_LETTER: f32 = 2.2;
 /// How many letters a word can have more or less. "Smal" lacks two of "schmal", which is one slip.
@@ -42,19 +40,18 @@ const GROUP: f32 = 0.6;
 /// How common words must be to belong to a pair without its space.
 const COMMON: f32 = 6.0;
 
-/// The words of a list and how often each is used, without the ones that are never offered.
-fn offered(list: &'static str) -> impl Iterator<Item = (&'static str, f32)> {
+/// The words of a list and how often each is used, from 0 to 8. One more is ten times as often.
+fn words_of(list: &'static str) -> impl Iterator<Item = (&'static str, f32)> {
     list.lines().filter_map(|line| {
-        let mut fields = line.split('\t');
-        let (word, often) = (fields.next()?, fields.next()?.trim().parse().ok()?);
-        fields.next().is_none_or(|mark| mark.trim().is_empty()).then_some((word, often))
+        let (word, often) = line.split_once('\t')?;
+        Some((word, often.parse().ok()?))
     })
 }
 
 /// The words, in small letters, that are used at least this often, and how often that is.
 pub fn common_words(list: &'static str, least: f32) -> HashMap<String, f32> {
     let mut found = HashMap::new();
-    for (word, often) in offered(list).filter(|word| word.1 >= least) {
+    for (word, often) in words_of(list).filter(|word| word.1 >= least) {
         let most = found.entry(word.to_lowercase()).or_insert(often);
         *most = often.max(*most);
     }
@@ -66,10 +63,8 @@ pub fn common_words(list: &'static str, least: f32) -> HashMap<String, f32> {
 pub fn near_words(list: &'static str, wrong: &str, limit: usize) -> Vec<(f32, &'static str)> {
     let wrong: Vec<char> = wrong.to_lowercase().chars().collect();
     let most = if wrong.len() < 5 { 1.0 } else { 2.0 };
-    let mut found: Vec<(f32, &str)> = offered(list)
-        .filter(|&(word, often)| {
-            often >= RAREST && word.chars().count().abs_diff(wrong.len()) <= LONGER
-        })
+    let mut found: Vec<(f32, &str)> = words_of(list)
+        .filter(|(word, _)| word.chars().count().abs_diff(wrong.len()) <= LONGER)
         .filter_map(|(word, often)| {
             let right: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
             let cost = slips(&wrong, &right);
@@ -85,7 +80,7 @@ pub fn near_words(list: &'static str, wrong: &str, limit: usize) -> Vec<(f32, &'
 /// "obe". The most common ones come first.
 pub fn near_pairs(list: &'static str, wrong: &str) -> Vec<String> {
     let wrong = wrong.to_lowercase();
-    let common: Vec<(&str, f32)> = offered(list).filter(|word| word.1 >= COMMON).collect();
+    let common: Vec<(&str, f32)> = words_of(list).filter(|word| word.1 >= COMMON).collect();
     let often = |part: &str| common.iter().find(|word| word.0 == part).map(|word| word.1);
     let mut found = Vec::new();
     for (at, _) in wrong.char_indices().skip(1) {

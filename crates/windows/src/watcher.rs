@@ -4,7 +4,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use oopskey_core::{AutoCorrect, Checker, Correction, Issue, Made, Settings, Store};
+use oopskey_core::{
+    AutoCorrect, Checker, Correction, Issue, Made, Settings, Store, with_plain_spaces,
+};
 use windows::Win32::Foundation::RECT;
 
 use crate::beckon::{self, Answer};
@@ -294,9 +296,8 @@ impl Watcher {
         if !field.correct(&correction, is_quiet) {
             return false;
         }
-        let (new, old) = (correction.right.chars().count(), correction.wrong.chars().count());
         self.auto.follow(&field.text);
-        self.settled = field.caret.map(|caret| (pressed, caret + new - old));
+        self.settled = field.caret.map(|caret| (pressed, correction.moved(caret)));
         self.expected = Some((self.auto.made(correction), Instant::now()));
         self.text_changed = Instant::now();
         true
@@ -521,9 +522,7 @@ impl Watcher {
         let is_quiet = || self.no_key_since_look(pause) && !system::holds_modifier();
         if field.correct(&correction, is_quiet) {
             if let Some((_, place)) = &mut self.settled {
-                let (new, old) =
-                    (correction.right.chars().count(), correction.wrong.chars().count());
-                *place = (*place + new).saturating_sub(old);
+                *place = correction.moved(*place);
             }
             self.expected = Some((self.auto.made(correction), Instant::now()));
         }
@@ -665,9 +664,4 @@ impl Watcher {
             (self.notify)();
         }
     }
-}
-
-/// Web pages turn spaces into "\u{a0}" and back when something next to them changes.
-fn with_plain_spaces(text: &str) -> String {
-    text.replace('\u{a0}', " ")
 }

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use oopskey_core::{Correction, Issue};
+use oopskey_core::{Correction, Issue, with_plain_spaces};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, SAFEARRAY,
@@ -283,14 +283,15 @@ impl Field {
     /// what was replaced is selected.
     pub fn deselect(&self, correction: &Correction, is_quiet: impl Fn() -> bool) -> bool {
         let Access::Ranges { pattern, .. } = &self.access else { return false };
-        let plain = |text: &str| text.replace('\u{a0}', " ");
         let selected = unsafe {
             pattern
                 .GetSelection()
                 .and_then(|ranges| ranges.GetElement(0))
                 .and_then(|range| range.GetText(MAX_TEXT))
         };
-        let Ok(selected) = selected.map(|selected| plain(&string(selected))) else { return false };
+        let Ok(selected) = selected.map(|selected| with_plain_spaces(&string(selected))) else {
+            return false;
+        };
         let length = correction.wrong.chars().count() + correction.behind;
         let kept = correction.kept();
         let text = self.text.chars().skip(correction.start + kept).take(length - kept);
@@ -298,9 +299,9 @@ impl Field {
         // Far behind the caret, only the mistake itself was replaced.
         let steps = if selected.is_empty() {
             return false;
-        } else if selected == plain(&text) {
+        } else if selected == with_plain_spaces(&text) {
             0
-        } else if selected == plain(&correction.wrong) {
+        } else if selected == with_plain_spaces(&correction.wrong) {
             correction.behind
         } else {
             return false;

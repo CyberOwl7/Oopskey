@@ -8,7 +8,7 @@ mod near;
 mod settings;
 mod shortcut;
 
-pub use autocorrect::{AutoCorrect, Correction, Made};
+pub use autocorrect::{AutoCorrect, Correction, Made, with_plain_spaces};
 pub use checker::{Checker, Fix, Issue, Kind};
 pub use engine::Layout;
 pub use settings::{Look, Settings, Store};
