@@ -17,4 +17,5 @@ mod settings;
 mod system;
 mod textbox;
 mod textfield;
+pub mod uninstall;
 mod watcher;

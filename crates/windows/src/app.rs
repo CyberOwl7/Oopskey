@@ -88,7 +88,22 @@ thread_local! {
 
 /// Runs `f` on the app, unless the app is already busy further up the call stack.
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    APP.with(|app| app.try_borrow_mut().ok()?.as_mut().map(f))
+    let run = || APP.with(|app| app.try_borrow_mut().ok()?.as_mut().map(f));
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| give_up())
+}
+
+/// Says that something went wrong and ends the program. Otherwise it would be gone without a word.
+fn give_up() -> ! {
+    // From here on, messages to its windows find no app.
+    let app = APP.with(|app| app.try_borrow_mut().ok().and_then(|mut app| app.take()));
+    if let Some(app) = &app {
+        app.remove_tray_icon();
+        for window in [app.overlay.window, app.popup, app.menu_window] {
+            let _ = unsafe { ShowWindow(window, SW_HIDE) };
+        }
+    }
+    show_error("An unexpected error occurred.");
+    std::process::exit(1);
 }
 
 pub fn show_error(message: &str) {
@@ -118,6 +133,7 @@ pub fn run() -> Result<()> {
             }
             return Ok(());
         }
+        system::forbid_crash_reports(true);
 
         let store = Store::new(system::data_folder());
         let first_run = !store.dictionary_path().exists();

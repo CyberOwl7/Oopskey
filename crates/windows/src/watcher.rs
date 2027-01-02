@@ -152,7 +152,10 @@ pub struct Watcher {
     /// Whether corrections don't work in this field. It gets no more.
     is_unsuited: bool,
     window: isize,
+    process: u32,
+    /// Empty if Windows doesn't say. Then it is left alone, since it may be one of the excluded ones.
     app: String,
+    is_console: bool,
     is_game: bool,
     /// When Beckon last answered about this window.
     game_asked: Option<Instant>,
@@ -200,7 +203,9 @@ impl Watcher {
             failures: 0,
             is_unsuited: false,
             window: 0,
+            process: 0,
             app: String::new(),
+            is_console: false,
             is_game: false,
             game_asked: None,
         };
@@ -239,6 +244,7 @@ impl Watcher {
                 if generation == self.generation
                     && let Some(field) = &self.field
                     && let Some((issue, range)) = self.found.get(index)
+                    && system::is_in_front(self.window)
                 {
                     field.apply(issue, range.as_ref(), &replacement);
                 }
@@ -253,6 +259,9 @@ impl Watcher {
             }
             Command::Configure(settings) => {
                 self.checker.configure(&settings);
+                if !settings.auto_correct {
+                    self.stop_counting();
+                }
                 self.settings = settings;
             }
             Command::Pause(paused) => self.paused = paused,
@@ -265,6 +274,15 @@ impl Watcher {
         self.field = None;
         self.prepared = None;
         self.last_look = Instant::now() - 2 * IDLE_TICK;
+    }
+
+    /// Keys are only counted while that is needed. Counts from before would make no sense later.
+    fn stop_counting(&mut self) {
+        if let Some(keys) = self.keys.take() {
+            keys.stop();
+        }
+        (self.pressed, self.counted, self.fresh) = (None, None, 0);
+        (self.settled, self.in_word) = (None, None);
     }
 
     /// Corrects the word that a space has just finished. What to do is known already, so nobody has to
@@ -283,13 +301,16 @@ impl Watcher {
             in_a_row: before.in_a_row + 1,
             ..before
         };
-        let is_same_window = system::foreground().is_some_and(|(window, _)| window == self.window);
-        if looked.elapsed() > FRESH || !is_same_window || self.expected.is_some() {
+        if looked.elapsed() > FRESH || !system::is_in_front(self.window) || self.expected.is_some()
+        {
             return false;
         }
         let Some(_hold) = Hold::start_behind_others() else { return false };
         let is_quiet = || {
-            system::has_space_arrived() && keys.pressed() == pressed && !system::holds_modifier()
+            system::has_space_arrived()
+                && keys.pressed() == pressed
+                && !system::holds_modifier()
+                && system::is_in_front(self.window)
         };
         if !field.correct(&correction, is_quiet) {
             return false;
@@ -333,8 +354,10 @@ impl Watcher {
             }
             return;
         }
-        if window != self.window {
-            self.window = window;
+        // Windows gives the number of a closed window to a new one at times.
+        if (window, process) != (self.window, self.process) {
+            (self.window, self.process) = (window, process);
+            self.is_console = system::is_console(window);
             self.is_game = false;
             self.game_asked = None;
             self.counted = None;
@@ -342,8 +365,11 @@ impl Watcher {
             // The dictionary may have been edited by hand in the meantime.
             self.checker.set_words(self.store.words());
         }
+        if self.app.is_empty() {
+            self.app = system::program_name(process).unwrap_or_default();
+        }
         // The game comes last: Beckon is only asked when the answer matters.
-        if self.paused || self.settings.is_excluded(&self.app) || self.is_in_game() {
+        if self.paused || self.is_private() || self.is_in_game() {
             self.counted = None;
             return self.clear();
         }
@@ -370,6 +396,11 @@ impl Watcher {
             }
             return self.clear();
         };
+
+        // Another window may have come to the front in the meantime, and this is the field of that one.
+        if !system::is_in_front(window) {
+            return;
+        }
 
         let same_field =
             self.field.as_ref().is_some_and(|old| self.reader.is_same_field(old, &field));
@@ -446,6 +477,13 @@ impl Watcher {
             && with_plain_spaces(&field.text).starts_with(with_plain_spaces(&known).trim_end())
     }
 
+    /// Whether the program in front is one to leave alone.
+    fn is_private(&self) -> bool {
+        self.app.is_empty()
+            || self.settings.is_excluded(&self.app)
+            || self.is_console && self.settings.is_excluded("conhost.exe")
+    }
+
     /// Whether the window in front is a game, in which Oopskey keeps still.
     fn is_in_game(&mut self) -> bool {
         if !self.settings.pause_in_games {
@@ -491,7 +529,11 @@ impl Watcher {
         }
         if let Some((correction, since)) = &self.returned {
             // Ctrl is still held from Ctrl+Z at first.
-            let is_pause = || self.no_key_since_look(BREATH) && !system::holds_modifier();
+            let is_pause = || {
+                self.no_key_since_look(BREATH)
+                    && !system::holds_modifier()
+                    && system::is_in_front(self.window)
+            };
             if since.elapsed() > AWAY || is_pause() && field.deselect(correction, is_pause) {
                 self.returned = None;
             }
@@ -518,7 +560,11 @@ impl Watcher {
         let hold = if counts_keys { Hold::start_behind_others() } else { Hold::start() };
         let pause = if hold.is_some() { Duration::ZERO } else { BREATH };
         let Some((field, correction)) = self.catch_up(field, correction) else { return };
-        let is_quiet = || self.no_key_since_look(pause) && !system::holds_modifier();
+        let is_quiet = || {
+            self.no_key_since_look(pause)
+                && !system::holds_modifier()
+                && system::is_in_front(self.window)
+        };
         if field.correct(&correction, is_quiet) {
             if let Some((_, place)) = &mut self.settled {
                 let (new, old) =

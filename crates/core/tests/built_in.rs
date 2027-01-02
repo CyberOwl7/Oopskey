@@ -191,3 +191,18 @@ fn leaves_alone_what_it_should() {
     assert!(asked.get() && before.is_empty());
     assert_eq!(pc.get(CLAUDE), "{}");
 }
+
+#[test]
+fn keeps_what_a_program_saves_while_it_closes() {
+    let pc = Pc::new("closing");
+    pc.put("Roaming/Claude/Local State", "{}");
+    pc.put(CLAUDE, r#"{"zoom":1}"#);
+    let found = profiles(&pc.0.join("Roaming"), &pc.0.join("Local"));
+    let closes = |_: &Path| {
+        pc.put(CLAUDE, r#"{"zoom":2}"#);
+        false
+    };
+    apply(true, &found, &mut Before::default(), closes, |_| true);
+    assert!(pc.get(CLAUDE).contains(r#""zoom":2"#), "{}", pc.get(CLAUDE));
+    assert!(pc.get(CLAUDE).contains(r#""enable_spellchecking":false"#), "{}", pc.get(CLAUDE));
+}
