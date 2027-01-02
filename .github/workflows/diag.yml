@@ -4,11 +4,21 @@ permissions: { contents: read }
 jobs:
   repeat:
     runs-on: windows-latest
-    timeout-minutes: 45
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6] } }
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [before, after]
+        n: [1, 2, 3, 4, 5, 6]
+    env: { OOPSKEY_TRACE: 'D:\trace.txt' }
     steps:
       - uses: actions/checkout@v6
-        with: { submodules: true, persist-credentials: false }
+        with:
+          ref: ${{ matrix.version == 'before' && 'd824f3b3d39363d27cb6550d463df47fbc93c314' || 'aa762fa6e9f1aad98c08a0f1b95053652ea4ffd4' }}
+          submodules: true
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with: { path: diag-branch, persist-credentials: false }
       - uses: actions/cache/restore@v5
         with:
           path: |
@@ -17,7 +27,13 @@ jobs:
           key: test-${{ hashFiles('Cargo.lock') }}
       - shell: pwsh
         run: |
+          python diag-branch/diag/trace.py .
           cargo test --release -p oopskey --test live --no-run
+          if ($LASTEXITCODE) { exit 1 }
           $bad = 0
-          1..4 | % { cargo test --release -p oopskey --test live corrects -- --test-threads=1; if ($LASTEXITCODE) { $bad++ } }
-          echo "FAILED RUNS $bad"; exit $bad
+          1..8 | % {
+            Remove-Item D:\trace.txt -ErrorAction Ignore
+            cargo test --release -p oopskey --test live -- --test-threads=1 corrects_while_typing corrects_in_an_editor 2>$null
+            if ($LASTEXITCODE) { $bad++; echo "TRACE OF RUN $_"; Get-Content D:\trace.txt -Encoding utf8; echo "END OF TRACE" }
+          }
+          echo "FAILED RUNS $bad of 8"; exit $bad
