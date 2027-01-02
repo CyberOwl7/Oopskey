@@ -287,7 +287,7 @@ impl Watcher {
         if looked.elapsed() > FRESH || !is_same_window || self.expected.is_some() {
             return false;
         }
-        let Some(_hold) = Hold::start() else { return false };
+        let Some(_hold) = Hold::start_behind_others() else { return false };
         let is_quiet = || {
             system::has_space_arrived() && keys.pressed() == pressed && !system::holds_modifier()
         };
@@ -514,7 +514,8 @@ impl Watcher {
             return self.prepare(field, caret);
         }
         // What is typed from here on comes after the correction, so there is no need for a pause.
-        let hold = Hold::start();
+        let counts_keys = self.keys.is_some() && !self.types_without_keys;
+        let hold = if counts_keys { Hold::start_behind_others() } else { Hold::start() };
         let pause = if hold.is_some() { Duration::ZERO } else { BREATH };
         let Some((field, correction)) = self.catch_up(field, correction) else { return };
         let is_quiet = || self.no_key_since_look(pause) && !system::holds_modifier();

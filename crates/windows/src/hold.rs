@@ -59,7 +59,13 @@ impl Hold {
                 SendInput(&keys, size_of::<INPUT>() as i32);
             }
         });
-        let hold = Self { thread: receiver.recv().ok()?, handle: Some(handle) };
+        Some(Self { thread: receiver.recv().ok()?, handle: Some(handle) })
+    }
+
+    /// Also waits for keys that are still on their way to the app. This counts as input for Windows, so
+    /// it is not for those who ask how long ago the last one was.
+    pub fn start_behind_others() -> Option<Self> {
+        let hold = Self::start()?;
         let_others_finish();
         Some(hold)
     }
