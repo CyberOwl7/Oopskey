@@ -256,6 +256,13 @@ pub fn apply(
             list.push(profile.program.clone());
             continue;
         }
+        // It may have closed just now, and saved its preferences once more before that.
+        let Ok(text) = fs::read_to_string(&profile.file) else {
+            continue;
+        };
+        let Some(now) = profile.read(&text) else {
+            continue;
+        };
         if off {
             if known.is_none() {
                 before.files.insert(profile.file.clone(), now);

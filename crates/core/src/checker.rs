@@ -267,7 +267,10 @@ impl Checker {
         // The same is asked many times while the next word is typed, and must take no time then.
         let known = self.unfinished.iter().position(|(text, _)| text == line);
         let index = known.unwrap_or_else(|| {
-            self.unfinished.push_front((line.to_owned(), self.find_sure_issues(line)));
+            // A fault with one odd line must not end the app.
+            let attempt = AssertUnwindSafe(|| self.find_sure_issues(line));
+            let found = catch_unwind(attempt).unwrap_or_default();
+            self.unfinished.push_front((line.to_owned(), found));
             // The line as it is, and as it will be with the next space.
             self.unfinished.truncate(4);
             0
@@ -408,7 +411,8 @@ impl Checker {
     pub(crate) fn sentence_issues(&mut self, line: &str) -> Vec<Issue> {
         // The line stays the same while the next sentence is typed.
         if self.finished.0 != line {
-            self.finished = (line.to_owned(), self.find_sentence_issues(line));
+            let attempt = AssertUnwindSafe(|| self.find_sentence_issues(line));
+            self.finished = (line.to_owned(), catch_unwind(attempt).unwrap_or_default());
         }
         let wanted = self.finished.1.iter().filter(|issue| !self.is_accepted(issue));
         wanted.cloned().collect()
