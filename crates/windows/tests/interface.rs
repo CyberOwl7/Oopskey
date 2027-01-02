@@ -110,6 +110,12 @@ fn keys(window: HWND, keys: &[VIRTUAL_KEY]) {
     }
 }
 
+fn click(window: HWND, x: isize, y: isize) {
+    for message in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
+        unsafe { PostMessageW(Some(window), message, WPARAM(0), LPARAM(y << 16 | x)) }.unwrap();
+    }
+}
+
 fn type_in(window: HWND, text: &str) {
     for unit in text.encode_utf16() {
         unsafe { PostMessageW(Some(window), WM_CHAR, WPARAM(unit as usize), LPARAM(0)) }.unwrap();
@@ -164,15 +170,17 @@ fn settings_are_saved_at_once() {
     let settings = shown(w!("OopskeySettings"));
     is_in_front(settings);
     screenshot("6-settings-checking.png");
-    // After the four pages and "Check my typing" comes German.
-    keys(settings, &[VK_TAB; 6]);
-    keys(settings, &[VK_SPACE]);
-    app.saves("\"german\": false");
-    // On to unsure suggestions, automatic corrections, and the button that turns the shortcut off.
-    keys(settings, &[VK_TAB; 5]);
-    screenshot("7-settings-focus.png");
+    // After the five pages, "Check my typing" and the shortcut comes the button that turns it off.
+    keys(settings, &[VK_TAB; 8]);
     keys(settings, &[VK_SPACE]);
     app.saves("\"shortcut\": \"\"");
+    keys(settings, &[VK_TAB]);
+    screenshot("7-settings-focus.png");
+    keys(settings, &[VK_SPACE]);
+    app.saves("\"german\": false");
+    click(settings, 400, 340);
+    app.saves("\"english\": false");
+    screenshot("7-settings-no-language.png");
 
     keys(settings, &[VK_ESCAPE]);
     gone(w!("OopskeySettings"));
@@ -192,11 +200,76 @@ fn words_are_added_and_removed() {
     screenshot("8-settings-dictionary-light.png");
     keys(settings, &[VK_RETURN]);
     wait_for("the new word", || app.file("dictionary.txt").contains("Flickwört").then_some(()));
-    // Four pages, the box, "Add" and "Open", and then the words in alphabetical order.
-    keys(settings, &[VK_TAB; 8]);
+    // Five pages, the box, "Add" and "Open", and then the words in alphabetical order.
+    keys(settings, &[VK_TAB; 9]);
     keys(settings, &[VK_SPACE]);
     wait_for("the word to go", || (!app.file("dictionary.txt").contains("Beckon")).then_some(()));
     assert_eq!(app.file("dictionary.txt"), "Oopskey\nFlickwört\n");
+    std::thread::sleep(Duration::from_millis(300));
+    screenshot("8-settings-dictionary-undo.png");
+    // Behind the two words is the button that takes this back.
+    keys(settings, &[VK_TAB, VK_TAB, VK_SPACE]);
+    wait_for("the word to return", || app.file("dictionary.txt").contains("Beckon").then_some(()));
+}
+
+#[test]
+fn words_are_found() {
+    let app = App::start("find", r#"{"theme":"light"}"#, "Oopskey\nBeckon\nFlickwort\n");
+    keys(app.menu(), &[VK_D, VK_RETURN]);
+    let settings = shown(w!("OopskeySettings"));
+    is_in_front(settings);
+    type_in(settings, "flick");
+    std::thread::sleep(Duration::from_millis(300));
+    screenshot("8-settings-dictionary-search.png");
+    // The only word that fits is the first one on the list now.
+    keys(settings, &[VK_TAB; 9]);
+    keys(settings, &[VK_SPACE]);
+    wait_for("the word to go", || {
+        (app.file("dictionary.txt") == "Oopskey\nBeckon\n").then_some(())
+    });
+}
+
+#[test]
+fn a_pause_shows_when_it_ends() {
+    let app = App::start("pause", r#"{"theme":"dark"}"#, "Oopskey\n");
+    keys(app.menu(), &[VK_P, VK_RETURN]);
+    gone(w!("OopskeyMenu"));
+    let menu = app.menu();
+    screenshot("5-tray-menu-paused.png");
+    keys(menu, &[VK_S, VK_RETURN]);
+    let settings = shown(w!("OopskeySettings"));
+    is_in_front(settings);
+    screenshot("6-settings-paused.png");
+    // A narrow window breaks long texts into lines.
+    let flags = SWP_NOMOVE | SWP_NOZORDER;
+    unsafe { SetWindowPos(settings, None, 0, 0, 720, 700, flags) }.unwrap();
+    // To the pages, and down to the next two.
+    for name in ["6-settings-auto-correct-narrow.png", "6-settings-apps-narrow.png"] {
+        let first = if name.contains("auto") { &[VK_TAB, VK_DOWN][..] } else { &[VK_DOWN] };
+        keys(settings, first);
+        std::thread::sleep(Duration::from_millis(300));
+        screenshot(name);
+    }
+    // Once its window has been moved, it opens there again.
+    let place = || {
+        let mut area = RECT::default();
+        unsafe { GetWindowRect(settings, &mut area) }.unwrap();
+        area
+    };
+    let before = place();
+    keys(settings, &[VK_ESCAPE]);
+    gone(w!("OopskeySettings"));
+    keys(app.menu(), &[VK_S, VK_RETURN]);
+    shown(w!("OopskeySettings"));
+    assert_eq!(place(), before);
+}
+
+#[test]
+fn a_new_user_is_shown_around() {
+    let data = std::env::temp_dir().join(format!("oopskey-new-{}", std::process::id()));
+    let _app = App { process: App::launch(&data), data };
+    shown(w!("OopskeySettings"));
+    screenshot("6-settings-welcome.png");
 }
 
 /// The switches for typing in the settings of Windows. Puts them back in the end.
@@ -321,4 +394,17 @@ fn the_built_in_spellcheck_goes_off_and_comes_back() {
         (Typing::now() == [Some(1), None, Some(1)]).then_some(())
     });
     wait_for("the note to go", || app.file("built-in-spellcheck.json").is_empty().then_some(()));
+}
+
+#[test]
+fn a_failed_save_is_not_kept_quiet() {
+    let app = App::start("full", r#"{"theme":"dark"}"#, "Oopskey\n");
+    // Nothing can be saved over a folder.
+    let file = app.data.join("Oopskey/settings.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    keys(app.menu(), &[VK_UP, VK_UP, VK_UP, VK_UP, VK_UP, VK_RETURN]);
+    // The settings open to say so.
+    shown(w!("OopskeySettings"));
+    screenshot("11-settings-failed-save.png");
 }

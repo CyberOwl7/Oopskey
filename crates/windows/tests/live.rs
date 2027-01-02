@@ -356,7 +356,12 @@ fn the_app_underlines_suggests_and_fixes() {
         press(&[VK_CONTROL, VK_MENU, VIRTUAL_KEY(b'O' as u16)]);
         wait_for("the card from the keyboard", || shown(w!("OopskeyPopup")));
         screenshot(&format!("3-keyboard-{left}.png"));
-        tap(VIRTUAL_KEY(b'1' as u16));
+        // By its number, or with Enter after a look at the others.
+        if left == 1 {
+            tap(VIRTUAL_KEY(b'1' as u16));
+        } else {
+            [VK_DOWN, VK_UP, VK_RETURN].into_iter().for_each(tap);
+        }
         wait_for("the fix from the keyboard", || {
             package_field(&reader).filter(|f| checker().check(&f.text).len() == left)
         });
@@ -1026,4 +1031,49 @@ fn corrects_grammar_after_a_sentence() {
         wait_for("the browser", || reader.focused().filter(|field| field.is_for_prose()));
         try_it(name);
     }
+}
+
+/// The settings list what was corrected. What was taken back is not on that list, and what should not
+/// be corrected again goes to the ignored ones.
+#[test]
+fn a_correction_can_be_stopped_for_good() {
+    let app = run_app("never", r#"{"auto_correct":true,"theme":"dark"}"#);
+    let host = Host::new(w!("EDIT"), multiline(), "");
+    std::thread::sleep(Duration::from_millis(5000));
+    type_in("I recieved it and ");
+    wait_for("the first correction", || host.text().contains("received").then_some(()));
+    std::thread::sleep(Duration::from_millis(1000));
+    type_in("we beleive it ");
+    wait_for("the second correction", || host.text().contains("believe").then_some(()));
+    std::thread::sleep(Duration::from_millis(1000));
+    wait_for("it to be taken back", || {
+        press(&[VK_CONTROL, VIRTUAL_KEY(b'Z' as u16)]);
+        std::thread::sleep(Duration::from_millis(500));
+        host.text().contains("beleive").then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(1000));
+
+    drop(host);
+    // Starting it again opens the settings.
+    let again = Command::new(env!("CARGO_BIN_EXE_oopskey")).env("APPDATA", &app.1).status();
+    assert!(again.unwrap().success());
+    wait_for("the settings", || shown(w!("OopskeySettings")));
+    std::thread::sleep(Duration::from_millis(500));
+    let settings = unsafe { FindWindowW(w!("OopskeySettings"), None) }.unwrap();
+    let send = |keys: &[VIRTUAL_KEY]| {
+        for key in keys {
+            let key = WPARAM(key.0 as usize);
+            unsafe { PostMessageW(Some(settings), WM_KEYDOWN, key, LPARAM(0)) }.unwrap();
+        }
+    };
+    // To the second page, past the other three and the switch, to the latest correction.
+    send(&[VK_TAB, VK_DOWN, VK_TAB, VK_TAB, VK_TAB, VK_TAB, VK_TAB]);
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("10-settings-auto-correct.png");
+    send(&[VK_SPACE]);
+    let ignored = || std::fs::read_to_string(app.1.join("Oopskey/ignored.txt")).unwrap_or_default();
+    wait_for("the word to be ignored", || (!ignored().is_empty()).then_some(()));
+    assert_eq!(ignored(), "spelling\trecieved\n");
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("11-settings-never-again.png");
 }

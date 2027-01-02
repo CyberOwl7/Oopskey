@@ -5,10 +5,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
-use oopskey_core::{Settings, Shortcut, Store};
+use oopskey_core::{Correction, Fix, Issue, Settings, Shortcut, Store};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::ValidateRect;
+use windows::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -21,11 +22,12 @@ use crate::built_in::BuiltIn;
 use crate::dialog;
 use crate::draw::Theme;
 use crate::menu::{Entry, Menu, Pick, Pressed};
+use crate::names;
 use crate::overlay::{self, Overlay};
 use crate::popup::{Action, Card, contains};
 use crate::settings::{Act, Facts, Page, SettingsWindow};
 use crate::system;
-use crate::watcher::{Command, Mark, SharedView, View, Watcher};
+use crate::watcher::{Command, Corrections, Mark, SharedView, View, Watcher};
 
 const WM_VIEW: u32 = WM_APP + 1;
 const WM_TRAY: u32 = WM_APP + 2;
@@ -39,6 +41,9 @@ const WM_BUILT_IN: u32 = WM_APP + 5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const HOVER_TIMER: usize = 1;
+/// Checking goes on after a pause.
+const REST_TIMER: usize = 2;
+const REST_MINUTES: u32 = 60;
 const HOVER_TICK: u32 = 60;
 /// How long the mouse rests on an underline before the card opens, and off it before it closes.
 const HOVER_OPEN: Duration = Duration::from_millis(300);
@@ -51,21 +56,35 @@ const RETURN: Duration = Duration::from_secs(3);
 
 const KEY_NEXT: i32 = 1;
 const KEY_CLOSE: i32 = 2;
+const KEY_UP: i32 = 3;
+const KEY_DOWN: i32 = 4;
+const KEY_ENTER: i32 = 5;
 /// Row 0 of the card is this hotkey, row 1 the next, and so on.
 const KEY_ROW: i32 = 10;
+/// The same for the keys of the number pad.
+const KEY_PAD: i32 = 20;
+
+/// The other keys that the card takes while it is open.
+const CARD_KEYS: [(i32, VIRTUAL_KEY); 4] =
+    [(KEY_CLOSE, VK_ESCAPE), (KEY_UP, VK_UP), (KEY_DOWN, VK_DOWN), (KEY_ENTER, VK_RETURN)];
 
 struct App {
     main: HWND,
     popup: HWND,
     overlay: Overlay,
     icon: HICON,
+    /// The one in the tray while nothing is checked.
+    paused_icon: HICON,
     taskbar_created: u32,
     commands: Sender<Command>,
     shared: SharedView,
+    corrections: Corrections,
     view: View,
     store: Store,
     settings: Settings,
     paused: bool,
+    /// The time when checking goes on, if it does so by itself.
+    paused_until: Option<String>,
     built_in: BuiltIn,
     card: Option<Card>,
     /// The underline the mouse is on, and since when.
@@ -120,14 +139,17 @@ pub fn run() -> Result<()> {
         }
 
         let store = Store::new(system::data_folder());
-        let first_run = !store.dictionary_path().exists();
+        let has_words = store.dictionary_path().exists();
+        // A dictionary that was deleted makes nobody new here.
+        let first_run = !has_words && !store.folder().join("settings.json").exists();
         let settings = store.settings();
-        if first_run {
+        if !has_words {
             store.save_settings(&settings).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
             store.add_word("Oopskey").map_err(|e| Error::new(E_FAIL, e.to_string()))?;
         }
 
-        let icon = icon()?;
+        let icon = icon(include_bytes!("../assets/oopskey-32.png"))?;
+        let paused_icon = icon_of_pause()?;
         let window = |class, proc, style| window(class, proc, style, WS_POPUP, IDC_HAND, icon);
         let main = window(w!("OopskeyMain"), main_proc, WS_EX_TOOLWINDOW)?;
         let see_through = WS_EX_LAYERED | WS_EX_TRANSPARENT;
@@ -150,16 +172,17 @@ pub fn run() -> Result<()> {
         let (commands, inbox) = channel();
         let worker_commands = commands.clone();
         let shared = SharedView::default();
+        let corrections = Corrections::default();
         let target = main.0 as isize;
-        let (worker_view, worker_store, worker_settings) =
-            (shared.clone(), store.clone(), settings.clone());
+        let results = (shared.clone(), corrections.clone());
+        let (worker_store, worker_settings) = (store.clone(), settings.clone());
         std::thread::spawn(move || {
             let notify = Box::new(move || {
                 let _ = PostMessageW(Some(HWND(target as *mut _)), WM_VIEW, WPARAM(0), LPARAM(0));
             });
             let work = AssertUnwindSafe(|| {
                 let inbox = (worker_commands, inbox);
-                Watcher::run(inbox, worker_view, worker_store, worker_settings, notify)
+                Watcher::run(inbox, results, worker_store, worker_settings, notify)
             });
             // Without this thread nothing gets checked, so don't sit in the tray as if it did.
             let problem = match catch_unwind(work) {
@@ -179,19 +202,26 @@ pub fn run() -> Result<()> {
 
         let theme = Theme::current(settings.theme);
         system::color_windows_menus(theme.dark);
-        let facts = facts(&settings, &store, false, &built_in);
+        let facts = Facts {
+            corrections: Vec::new(),
+            paused_until: None,
+            ..facts(&settings, &store, false, &built_in)
+        };
         let mut app = App {
             main,
             popup,
             overlay: Overlay { window: overlay },
             icon,
+            paused_icon,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             commands,
             shared,
+            corrections,
             view: View::default(),
             store,
             settings,
             paused: false,
+            paused_until: None,
             built_in,
             card: None,
             hover: None,
@@ -204,7 +234,10 @@ pub fn run() -> Result<()> {
             wants_nearest: None,
         };
         app.listen_to_shortcut(true);
-        app.add_tray_icon(first_run);
+        app.add_tray_icon();
+        if first_run {
+            app.welcome();
+        }
         APP.set(Some(app));
 
         let mut message = MSG::default();
@@ -245,8 +278,11 @@ fn window(
     }
 }
 
-fn icon() -> Result<HICON> {
-    let png = include_bytes!("../assets/oopskey-32.png");
+fn icon_of_pause() -> Result<HICON> {
+    icon(include_bytes!("../assets/oopskey-32-paused.png"))
+}
+
+fn icon(png: &[u8]) -> Result<HICON> {
     unsafe { CreateIconFromResourceEx(png, true, 0x0003_0000, 32, 32, LR_DEFAULTCOLOR) }
 }
 
@@ -258,6 +294,9 @@ unsafe extern "system" fn main_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
     match m {
         WM_VIEW => {
             with_app(App::refresh);
+        }
+        WM_TIMER if wp.0 == REST_TIMER => {
+            with_app(|app| app.pause(None));
         }
         WM_TIMER => {
             with_app(App::follow_mouse);
@@ -277,7 +316,7 @@ unsafe extern "system" fn main_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_DESTROY => unsafe { PostQuitMessage(0) },
         _ => {
             if with_app(|app| app.taskbar_created) == Some(m) {
-                with_app(|app| app.add_tray_icon(false));
+                with_app(|app| app.add_tray_icon());
             }
             return unsafe { DefWindowProcW(w, m, wp, lp) };
         }
@@ -375,6 +414,18 @@ unsafe extern "system" fn settings_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM)
             let _ = unsafe { ValidateRect(Some(w), None) };
         }
         WM_ERASEBKGND => return LRESULT(1),
+        // Only inside of the window. Its edges have cursors of their own.
+        WM_SETCURSOR if lp.0 as u32 & 0xFFFF == HTCLIENT => {
+            let mut mouse = POINT::default();
+            let is_over_text =
+                unsafe {
+                    GetCursorPos(&mut mouse).is_ok() && ScreenToClient(w, &mut mouse).as_bool()
+                } && with_app(|app| app.settings_window.is_over_text((mouse.x, mouse.y)))
+                    .unwrap_or(false);
+            let cursor = if is_over_text { IDC_IBEAM } else { IDC_ARROW };
+            unsafe { SetCursor(LoadCursorW(None, cursor).ok()) };
+            return LRESULT(1);
+        }
         WM_SIZE | WM_SETFOCUS | WM_KILLFOCUS => {
             with_app(|app| app.settings_window.paint());
         }
@@ -423,7 +474,10 @@ unsafe extern "system" fn settings_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM)
             }
         }
         WM_CHAR => {
-            with_app(|app| app.settings_window.character(wp.0 as u16));
+            with_app(|app| {
+                let facts = app.facts();
+                app.settings_window.character(wp.0 as u16, &facts);
+            });
         }
         WM_ACTIVATE => {
             with_app(|app| {
@@ -449,6 +503,8 @@ fn facts(settings: &Settings, store: &Store, paused: bool, built_in: &BuiltIn) -
     Facts {
         settings: settings.clone(),
         paused,
+        paused_until: None,
+        corrections: Vec::new(),
         words: store.words(),
         ignored: store.ignored(),
         startup: system::starts_with_windows(),
@@ -458,13 +514,11 @@ fn facts(settings: &Settings, store: &Store, paused: bool, built_in: &BuiltIn) -
     }
 }
 
-/// A program's name without its ending.
-pub fn short_name(app: &str) -> &str {
-    let stem = app.len().saturating_sub(4);
-    match app.get(stem..) {
-        Some(ending) if ending.eq_ignore_ascii_case(".exe") => &app[..stem],
-        _ => app,
-    }
+/// The time of day in this many minutes.
+fn time_in(minutes: u32) -> String {
+    let now = unsafe { GetLocalTime() };
+    let then = now.wHour as u32 * 60 + now.wMinute as u32 + minutes;
+    format!("{}:{:02}", then / 60 % 24, then % 60)
 }
 
 fn open_file(path: &std::path::Path) {
@@ -518,7 +572,10 @@ impl App {
             // The gap between the word and the card counts as part of the card.
             area.top -= 10;
             area.bottom += 10;
-            if card.by_key || contains(&area, mouse) || under == Some(card.index) {
+            // The badge stands for all of them.
+            let is_on_mark =
+                under.is_some() && (under == Some(card.index) || !self.view.knows_positions);
+            if card.by_key || contains(&area, mouse) || is_on_mark {
                 self.away_since = None;
                 return;
             }
@@ -562,6 +619,8 @@ impl App {
             index,
             mark.issue.clone(),
             by_key,
+            (index + 1, self.view.marks.len()),
+            !mark.rects.is_empty(),
             self.view.caret,
             self.popup,
             Theme::current(self.settings.theme),
@@ -570,10 +629,15 @@ impl App {
         if by_key {
             let main = Some(self.main);
             unsafe {
-                let _ = RegisterHotKey(main, KEY_CLOSE, HOT_KEY_MODIFIERS(0), VK_ESCAPE.0 as u32);
-                for row in 0..card.row_count().min(9) {
-                    let digit = b'1' as u32 + row as u32;
-                    let _ = RegisterHotKey(main, KEY_ROW + row as i32, HOT_KEY_MODIFIERS(0), digit);
+                let listen = |id: i32, key: u32| {
+                    let _ = RegisterHotKey(main, id, HOT_KEY_MODIFIERS(0), key);
+                };
+                for (id, key) in CARD_KEYS {
+                    listen(id, key.0 as u32);
+                }
+                for row in 0..card.row_count().min(9) as i32 {
+                    listen(KEY_ROW + row, b'1' as u32 + row as u32);
+                    listen(KEY_PAD + row, VK_NUMPAD1.0 as u32 + row as u32);
                 }
             }
         }
@@ -589,9 +653,9 @@ impl App {
         unsafe {
             let _ = ShowWindow(self.popup, SW_HIDE);
             if card.by_key {
-                let _ = UnregisterHotKey(Some(self.main), KEY_CLOSE);
-                for row in 0..9 {
-                    let _ = UnregisterHotKey(Some(self.main), KEY_ROW + row);
+                let rows = (0..9).flat_map(|row| [KEY_ROW + row, KEY_PAD + row]);
+                for id in CARD_KEYS.map(|(id, _)| id).into_iter().chain(rows) {
+                    let _ = UnregisterHotKey(Some(self.main), id);
                 }
             }
         }
@@ -601,6 +665,17 @@ impl App {
         match key {
             KEY_NEXT => self.open_next(),
             KEY_CLOSE => self.close_card(),
+            KEY_UP | KEY_DOWN => {
+                if let Some(card) = &mut self.card {
+                    card.step(key == KEY_DOWN);
+                }
+            }
+            KEY_ENTER => {
+                if let Some(row) = self.card.as_ref().and_then(Card::hot) {
+                    self.pick(row);
+                }
+            }
+            pad if pad >= KEY_PAD => self.pick((pad - KEY_PAD) as usize),
             row => self.pick((row - KEY_ROW) as usize),
         }
     }
@@ -629,24 +704,60 @@ impl App {
             return;
         };
         let (generation, index, issue) = (card.generation, card.index, card.issue.clone());
-        let command = match card.action(row) {
-            Some(Action::Fix(replacement)) => Command::Fix { generation, index, replacement },
-            Some(Action::Learn) => Command::Learn(issue.text),
-            Some(Action::Ignore) => Command::Ignore(issue),
+        let action = card.action(row);
+        let command = match &action {
+            Some(Action::Fix(new)) => Command::Fix { generation, index, replacement: new.clone() },
+            Some(Action::Learn | Action::Ignore) => Command::Reload,
+            Some(Action::Next) => {
+                let by_key = card.by_key;
+                return self.open_card((index + 1) % self.view.marks.len().max(1), by_key);
+            }
             None => return,
         };
         self.close_card();
+        match action {
+            Some(Action::Learn) => _ = self.has_saved(self.store.add_word(&issue.text)),
+            Some(Action::Ignore) => _ = self.has_saved(self.store.ignore(&issue.ignore_key())),
+            _ => {}
+        }
         let _ = self.commands.send(command);
     }
 
-    fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) {
+    /// Whether that worked. If not, the settings say why, and open for it.
+    fn has_saved(&mut self, result: std::io::Result<()>) -> bool {
+        let Err(error) = result else {
+            return true;
+        };
+        self.settings_window.tell(format!("Couldn't save this: {error}"), None);
+        if !self.settings_window.is_shown() {
+            self.open_settings(None);
+        }
+        false
+    }
+
+    /// Changes the words or the ignored suggestions, and says so together with how to undo it.
+    fn change_lists(&mut self, result: std::io::Result<()>, done: String, undo: Act) -> bool {
+        let has_saved = self.has_saved(result);
+        if has_saved {
+            self.settings_window.tell(done, Some(undo));
+        }
+        let _ = self.commands.send(Command::Reload);
+        has_saved
+    }
+
+    /// Says whether the change was saved. It counts until Oopskey quits in any case.
+    fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) -> bool {
         change(&mut self.settings);
-        let _ = self.store.save_settings(&self.settings);
         let _ = self.commands.send(Command::Configure(self.settings.clone()));
+        self.has_saved(self.store.save_settings(&self.settings))
     }
 
     fn facts(&self) -> Facts {
-        facts(&self.settings, &self.store, self.paused, &self.built_in)
+        Facts {
+            paused_until: self.paused_until.clone(),
+            corrections: self.corrections.lock().unwrap().clone(),
+            ..facts(&self.settings, &self.store, self.paused, &self.built_in)
+        }
     }
 
     /// Registers the shortcut, or lets go of it.
@@ -670,10 +781,18 @@ impl App {
 
     fn open_tray_menu(&mut self) {
         let settings = &self.settings;
-        let mut entries = vec![Entry::new(Pick::Check, "Check my typing").checked(!self.paused)];
+        let until = self.paused_until.as_ref().map(|time| format!("Paused until {time}"));
+        let mut entries = vec![
+            Entry::new(Pick::Check, "Check my typing")
+                .checked(!self.paused)
+                .keys(&until.unwrap_or_default()),
+        ];
+        if !self.paused {
+            entries.push(Entry::new(Pick::Rest, "Pause for an hour").icon('\u{E769}'));
+        }
         let app = self.view.app.clone();
         if !app.is_empty() {
-            let label = format!("Check in {}", short_name(&app));
+            let label = format!("Check in {}", names::app(&app));
             let is_on = !settings.is_excluded(&app);
             entries.push(Entry::new(Pick::App(app), &label).checked(is_on));
         }
@@ -743,6 +862,7 @@ impl App {
         self.close_menu();
         match pick {
             Pick::Check => self.act(Act::Check),
+            Pick::Rest => self.pause(Some(REST_MINUTES)),
             Pick::Auto => self.act(Act::Auto),
             Pick::App(app) | Pick::Exclude(app) => {
                 self.change_settings(|s| s.toggle_excluded(&app));
@@ -788,21 +908,22 @@ impl App {
         let waits_for_keys = act == Act::Record(true);
         match act {
             Act::Check => {
-                self.paused = !self.paused;
-                let _ = self.commands.send(Command::Pause(self.paused));
-                let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.tray_data()) };
+                let paused = !self.paused;
+                self.set_paused(paused, None);
             }
-            Act::German => self.change_settings(|s| s.german = !s.german),
-            Act::English => self.change_settings(|s| s.english = !s.english),
-            Act::Unsure => self.change_settings(|s| s.unsure_suggestions = !s.unsure_suggestions),
-            Act::Auto => self.change_settings(|s| s.auto_correct = !s.auto_correct),
+            Act::German => _ = self.change_settings(|s| s.german = !s.german),
+            Act::English => _ = self.change_settings(|s| s.english = !s.english),
+            Act::Unsure => {
+                _ = self.change_settings(|s| s.unsure_suggestions = !s.unsure_suggestions)
+            }
+            Act::Auto => _ = self.change_settings(|s| s.auto_correct = !s.auto_correct),
             Act::BuiltIn => {
                 self.change_settings(|s| s.turn_off_built_in = !s.turn_off_built_in);
                 self.built_in.turn_off(self.settings.turn_off_built_in);
             }
-            Act::Games => self.change_settings(|s| s.pause_in_games = !s.pause_in_games),
+            Act::Games => _ = self.change_settings(|s| s.pause_in_games = !s.pause_in_games),
             Act::Startup => system::set_starts_with_windows(!system::starts_with_windows()),
-            Act::Look(look) => self.change_settings(|s| s.theme = look),
+            Act::Look(look) => _ = self.change_settings(|s| s.theme = look),
             Act::Record(_) => {}
             Act::Shortcut(shortcut) => {
                 let text = shortcut.map(|s| s.to_string()).unwrap_or_default();
@@ -819,30 +940,58 @@ impl App {
             Act::PickApp => {
                 let mut apps = system::running_programs();
                 apps.retain(|app| !self.settings.is_excluded(app));
-                let entry = |app: &String| Entry::new(Pick::Exclude(app.clone()), short_name(app));
+                apps.sort_by_key(|app| names::app(app).to_lowercase());
+                let entry = |app: &String| Entry::new(Pick::Exclude(app.clone()), &names::app(app));
                 let entries: Vec<Entry> = apps.iter().map(entry).collect();
                 if !entries.is_empty() {
-                    self.open_menu(entries);
+                    return self.open_menu(entries);
                 }
-                return;
+                self.settings_window.tell("No other app has a window open".to_owned(), None);
             }
-            Act::Include(app) => self.change_settings(|s| s.toggle_excluded(&app)),
+            Act::ToggleApp(app) => {
+                if self.change_settings(|s| s.toggle_excluded(&app)) {
+                    let name = names::app(&app);
+                    let text = if self.settings.is_excluded(&app) {
+                        format!("{name} is left alone")
+                    } else {
+                        format!("{name} is checked again")
+                    };
+                    self.settings_window.tell(text, Some(Act::ToggleApp(app)));
+                }
+            }
+            Act::Never(correction) => {
+                let key = ignore_key(&correction);
+                let text = format!("“{}” stays as you write it from now on", correction.wrong);
+                let result = self.store.ignore(&key);
+                if self.change_lists(result, text, Act::StopIgnoring(key)) {
+                    let is_other = |c: &Correction| {
+                        (&c.wrong, &c.right) != (&correction.wrong, &correction.right)
+                    };
+                    self.corrections.lock().unwrap().retain(is_other);
+                }
+            }
+            Act::ForgetCorrections => self.corrections.lock().unwrap().clear(),
             Act::AddWord(word) => {
-                let _ = self.store.add_word(&word);
-                let _ = self.commands.send(Command::Reload);
+                let (result, text) = (self.store.add_word(&word), format!("Added “{word}”"));
+                self.change_lists(result, text, Act::RemoveWord(word));
             }
             Act::RemoveWord(word) => {
-                let _ = self.store.remove_word(&word);
-                let _ = self.commands.send(Command::Reload);
+                let (result, text) = (self.store.remove_word(&word), format!("Removed “{word}”"));
+                self.change_lists(result, text, Act::AddWord(word));
+            }
+            Act::Ignore(key) => {
+                let result = self.store.ignore(&key);
+                self.change_lists(result, "Ignored again".to_owned(), Act::StopIgnoring(key));
             }
             Act::StopIgnoring(key) => {
-                let _ = self.store.stop_ignoring(&key);
-                let _ = self.commands.send(Command::Reload);
+                let result = self.store.stop_ignoring(&key);
+                self.change_lists(result, "No longer ignored".to_owned(), Act::Ignore(key));
             }
             Act::OpenDictionary => {
                 // Nothing can open a file that someone has deleted.
                 if !self.store.dictionary_path().exists() {
-                    let _ = self.store.add_word("Oopskey");
+                    let result = self.store.add_word("Oopskey");
+                    self.has_saved(result);
                 }
                 open_file(&self.store.dictionary_path());
             }
@@ -859,27 +1008,47 @@ impl App {
             uID: 1,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             uCallbackMessage: WM_TRAY,
-            hIcon: self.icon,
+            hIcon: if self.paused { self.paused_icon } else { self.icon },
             ..Default::default()
         };
-        let tip = if self.paused { "Oopskey (paused)" } else { "Oopskey" };
-        copy_text(&mut data.szTip, tip);
+        let tip = match &self.paused_until {
+            Some(time) => format!("Oopskey, paused until {time}"),
+            None if self.paused => "Oopskey, turned off".to_owned(),
+            None => "Oopskey".to_owned(),
+        };
+        copy_text(&mut data.szTip, &tip);
         data
     }
 
-    fn add_tray_icon(&self, welcome: bool) {
-        let mut data = self.tray_data();
-        if welcome {
-            data.uFlags |= NIF_INFO;
-            copy_text(&mut data.szInfoTitle, "Oopskey is checking your typing");
-            copy_text(
-                &mut data.szInfo,
-                "Rest the mouse on an underlined word for suggestions, or press Ctrl+Alt+O. \
-                 Your text never leaves this PC.",
-            );
-        }
+    /// Stops checking for this many minutes, or goes on with it.
+    fn pause(&mut self, minutes: Option<u32>) {
+        self.set_paused(minutes.is_some(), minutes);
+        self.show_changes();
+    }
+
+    fn set_paused(&mut self, paused: bool, minutes: Option<u32>) {
+        self.paused = paused;
+        self.paused_until = minutes.map(time_in);
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_ADD, &data);
+            let _ = KillTimer(Some(self.main), REST_TIMER);
+            if let Some(minutes) = minutes {
+                SetTimer(Some(self.main), REST_TIMER, minutes * 60_000, None);
+            }
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &self.tray_data());
+        }
+        let _ = self.commands.send(Command::Pause(paused));
+    }
+
+    /// Shows a new user around.
+    fn welcome(&mut self) {
+        let text = "Oopskey checks what you type from now on. Its icon is next to the clock.";
+        self.settings_window.tell(text.to_owned(), None);
+        self.open_settings(None);
+    }
+
+    fn add_tray_icon(&self) {
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_ADD, &self.tray_data());
         }
     }
 
@@ -888,6 +1057,20 @@ impl App {
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.tray_data());
         }
     }
+}
+
+/// What tells the checker to leave alone what was corrected here. See `Issue::ignore_key`.
+fn ignore_key(correction: &Correction) -> String {
+    let fix = Fix { label: String::new(), replacement: correction.right.clone() };
+    let issue = Issue {
+        start: 0,
+        end: 0,
+        text: correction.wrong.clone(),
+        kind: correction.kind,
+        message: String::new(),
+        fixes: vec![fix],
+    };
+    issue.ignore_key()
 }
 
 fn copy_text(target: &mut [u16], text: &str) {

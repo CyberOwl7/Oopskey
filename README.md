@@ -19,10 +19,10 @@ To remove Oopskey, turn off "Start with Windows" and "Turn off built-in spellche
 Start Oopskey. It works from an icon in the tray, and its settings are behind that icon. Mistakes in the text field you are typing in get an underline: a red wave for spelling, a blue line for grammar.
 
 - Rest the mouse on an underline to see suggestions, and click one to apply it.
-- Or press **Ctrl+Alt+O** to open the mistake nearest the caret, then a number key to pick. Press it again for the mistake before that one, or Esc to close. The settings can change this shortcut or turn it off.
-- To have mistakes corrected while you type, click the tray icon and turn on "Correct mistakes automatically". It is off at first. It changes only what is certainly wrong and was just typed, usually right behind the space that finishes the word. Words are corrected as you go. The grammar of a whole sentence follows once it is finished, which means a period, question mark or exclamation mark with a space or a short rest behind it. That can add a comma or an apostrophe, but the marks you typed stay. Ctrl+Z takes a correction back, and then that place stays as you wrote it. Everything else is still underlined.
-- Click the tray icon to pause or to leave one app alone.
-- **Settings** in that menu, or starting Oopskey a second time, opens a window with everything else: German and English, unsure suggestions, the shortcut, the apps that are left alone, your dictionary, what you chose to ignore, a dark or light theme, and starting with Windows. Changes count at once.
+- Or press **Ctrl+Alt+O** to open the mistake nearest the caret, then Enter for the best suggestion, the arrow keys for another one, or its number. Press the shortcut again for the mistake before that one, or Esc to close. The settings can change this shortcut or turn it off.
+- To have mistakes corrected while you type, click the tray icon and turn on "Correct mistakes automatically". It is off at first. It changes only what is certainly wrong and was just typed, usually right behind the space that finishes the word. Words are corrected as you go. The grammar of a whole sentence follows once it is finished, which means a period, question mark or exclamation mark with a space or a short rest behind it. That can add a comma or an apostrophe, but the marks you typed stay. Ctrl+Z takes a correction back, and then that place stays as you wrote it. Everything else is still underlined. The **Auto-correct** page of the settings lists the last corrections. "Never again" there leaves such a word alone for good.
+- Click the tray icon to turn Oopskey off, to pause it for an hour, or to leave one app alone. The icon is gray while nothing is checked.
+- **Settings** in that menu, or starting Oopskey a second time, opens a window with everything else: German and English, unsure suggestions, the shortcut, the apps that are left alone, your dictionary with a search, what you chose to ignore, a dark or light theme, and starting with Windows. Changes count at once, and what you remove can be brought back with Undo.
 
 Windows, browsers and many apps have a spellcheck of their own, which marks the same mistakes again. **Turn off built-in spellcheck** in the settings switches these off, and back to how they were when you turn it off again:
 
@@ -33,7 +33,7 @@ Not covered: Word and Outlook, the new Notepad, and web pages or apps with a che
 
 If you use [Beckon](https://github.com/CyberOwl7/Beckon), Oopskey pauses by itself while a game that Beckon recognizes is in front: it reads, marks and corrects nothing there. It goes on as soon as you switch to another window. "Pause in games" in the settings turns this off. Oopskey works the same without Beckon. The two talk through a window message on your PC, never over a network.
 
-Some fields don't say where their words are on screen. Those get a red badge in the corner instead of underlines.
+Some fields don't say where their words are on screen. Those get a red badge in the corner instead of underlines. Rest the mouse on it to go through the mistakes.
 
 ## What it leaves alone
 
@@ -49,6 +49,8 @@ Windows does not let a normal program read the windows of a program that runs as
 ## Privacy
 
 Oopskey reads the focused field through UI Automation, the Windows interface for screen readers. It does not record keystrokes, and it keeps the text only in memory. While "Correct mistakes automatically" is on, it also counts how many keys are pressed, to know whether a field already shows all of them, and how many of them are the space bar, which finishes a word. It does not keep which other ones. Keys that you press in the moment of a correction wait until it is done, so that they don't land inside it, and are forgotten right after. The build fails if the program links any Windows networking library.
+
+The last 20 automatic corrections are kept in memory for the list in the settings, until you clear it or quit Oopskey. They are never saved.
 
 It saves these files in `%APPDATA%\Oopskey`: `settings.json`, `dictionary.txt` (your words), `ignored.txt` (what you chose to ignore) and, while the built-in spellcheck is turned off, `built-in-spellcheck.json` (how it was before). Only for that switch does it change files of other programs: one value in the preferences of each browser or app.
 
