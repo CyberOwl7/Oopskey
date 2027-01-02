@@ -54,9 +54,9 @@ macro_rules! pack {
 }
 
 macro_rules! engine {
-    ($code:literal, $words:expr) => {
+    ($code:literal) => {
         load(
-            $words,
+            include_bytes!(concat!(env!("OUT_DIR"), "/words_", $code, ".bin")),
             data!("context_", $code, ".bin"),
             data!("net_", $code, ".bin"),
             &[pack!("tech", $code), pack!("internet", $code), pack!("gaming", $code)],
@@ -64,10 +64,16 @@ macro_rules! engine {
     };
 }
 
-fn load(words: &str, context: &'static [u8], net: &'static [u8], packs: &[&str]) -> Engine {
+fn load(
+    words: &'static [u8],
+    context: &'static [u8],
+    net: &'static [u8],
+    packs: &[&str],
+) -> Engine {
     let context = Context::read(context).expect("the context data fits the engine");
     let net = Net::read(net).expect("the network fits the engine");
-    let mut engine = Engine::new(Words::parse(words), Some(context), Some(net));
+    let words = Words::read(words).expect("the word list fits the engine");
+    let mut engine = Engine::new(words, Some(context), Some(net));
     // A checker marks and fixes what is there. It has no reason to look away from rude words.
     engine.allow_rude(true);
     // Words like "npm" and "geupdatet", which ordinary word lists don't have.
@@ -75,14 +81,19 @@ fn load(words: &str, context: &'static [u8], net: &'static [u8], packs: &[&str])
     engine
 }
 
-const GERMAN_WORDS: &str = include_str!("../../../vendor/flickwort/engine/words/words_de.txt");
-const ENGLISH_WORDS: &str = include_str!("../../../vendor/flickwort/engine/words/words_en.txt");
+/// The words that can be offered, one on each line with how often it is used. Made by the build script.
+const GERMAN_WORDS: &str = include_str!(concat!(env!("OUT_DIR"), "/offered_de.txt"));
+const ENGLISH_WORDS: &str = include_str!(concat!(env!("OUT_DIR"), "/offered_en.txt"));
 /// How often a word is used that is in most texts. There are a few hundred of them.
 const EVERYDAY: f32 = 5.3;
 /// How often the other word of a pair must be used if one of them is that common.
 const WITH_COMMON: f32 = 4.0;
 /// Words that are used less often are hardly ever right next to a misplaced space.
 const USUAL: f32 = 3.5;
+
+/// In lines with more words than this, a word is only judged by this many on each side of it.
+const LONG_LINE: usize = 60;
+const WORDS_AROUND: usize = 12;
 
 pub struct Engines {
     german: Engine,
@@ -104,8 +115,8 @@ impl Engines {
     pub fn load(layout: Layout) -> Self {
         // Each takes a moment, and they don't need each other.
         let (mut german, mut english, grammar) = std::thread::scope(|scope| {
-            let german = scope.spawn(|| engine!("de", GERMAN_WORDS));
-            let english = scope.spawn(|| engine!("en", ENGLISH_WORDS));
+            let german = scope.spawn(|| engine!("de"));
+            let english = scope.spawn(|| engine!("en"));
             let grammar = Grammar::read(data!("grammar.bin")).expect("the network fits the engine");
             (german.join().unwrap(), english.join().unwrap(), grammar)
         });
@@ -265,8 +276,16 @@ impl Engines {
         };
         let is_alone = |fix: &Fix| {
             let at = fix.range.clone();
-            let right = format!("{}{}{}", &line[..at.start], fix.text, &line[at.end..]);
-            let now = at.start..at.start + fix.text.len();
+            // Reading all of a long line again for each of them would take seconds.
+            let (from, to) = if words.len() > LONG_LINE {
+                let index = words.partition_point(|(range, _)| range.end <= at.start);
+                let last = (index + WORDS_AROUND).min(words.len() - 1);
+                (words[index.saturating_sub(WORDS_AROUND)].0.start, words[last].0.end)
+            } else {
+                (0, line.len())
+            };
+            let right = format!("{}{}{}", &line[from..at.start], fix.text, &line[at.end..to]);
+            let now = at.start - from..at.start - from + fix.text.len();
             fixes.iter().all(|other| !touches(&other.range, &at))
                 && self
                     .proofread(&[language], &right)

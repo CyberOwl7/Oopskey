@@ -57,6 +57,12 @@ pub struct Issue {
 }
 
 impl Issue {
+    /// Where it is in the line that it was found in, in bytes.
+    fn range_in(&self, line: &str) -> Range<usize> {
+        let start = byte_index(line, self.start);
+        start..start + self.text.len()
+    }
+
     /// Names this complaint wherever it appears, for "ignore".
     pub fn ignore_key(&self) -> String {
         match (self.kind, self.fixes.first()) {
@@ -117,10 +123,15 @@ impl Checker {
         self.languages.extend(settings.german.then_some(Language::German));
         self.languages.extend(settings.english.then_some(Language::English));
         self.show_unsure = settings.unsure_suggestions;
+        self.forget();
+    }
+
+    /// Drops everything that was found with other settings or words.
+    fn forget(&mut self) {
         self.cache.clear();
+        self.near.clear();
         self.finished = Default::default();
         self.unfinished = Default::default();
-        self.near.clear();
     }
 
     pub fn set_words(&mut self, words: Vec<String>) {
@@ -128,9 +139,7 @@ impl Checker {
         if normal != self.words {
             self.engines.learn(&words);
             self.words = normal;
-            self.cache.clear();
-            self.finished = Default::default();
-            self.unfinished = Default::default();
+            self.forget();
         }
     }
 
@@ -225,8 +234,7 @@ impl Checker {
         range: Range<usize>,
         first: Option<&str>,
     ) -> (Vec<String>, bool) {
-        let mut languages = self.languages.clone();
-        languages.sort_by_key(|l| *l != language);
+        let languages = self.languages_from(language);
         let language = self.engines.language_of(&languages, &line[..range.end]).unwrap_or(language);
         let wrong = &line[range.clone()];
         let has_capital = wrong.starts_with(char::is_uppercase);
@@ -280,21 +288,19 @@ impl Checker {
         let Some(language) = self.language_of(line).filter(|_| line.len() <= LONGEST_LINE) else {
             return Vec::new();
         };
-        let mut languages = self.languages.clone();
-        languages.sort_by_key(|l| *l != language);
-        // Each of these takes a while, and the person goes on typing.
-        let (mut certain, spellings, found) = std::thread::scope(|scope| {
+        let languages = self.languages_from(language);
+        // Both take a while, and the person goes on typing.
+        let (mut certain, found) = std::thread::scope(|scope| {
             let certain = scope.spawn(|| self.engines.mend(&languages, line, false));
-            let spellings = scope.spawn(|| self.engines.sure_spellings(&languages, line));
             let found = self.check_line(language, line);
-            (certain.join().unwrap_or_default(), spellings.join().unwrap_or_default(), found)
+            (certain.join().unwrap_or_default(), found)
         });
-        certain.extend(spellings);
+        // The spelling was just checked for the rest, so this takes no time.
+        certain.extend(self.engines.sure_spellings(&languages, line));
         let is_english = self.language_of_line(&languages, line) == Language::English;
         let last_word = line.trim_end().rfind(char::is_whitespace).unwrap_or(0);
         let is_certain = |issue: &Issue| {
-            let start = byte_index(line, issue.start);
-            let range = start..start + issue.text.len();
+            let range = issue.range_in(line);
             certain
                 .iter()
                 .any(|(wrong, right)| *wrong == range && *right == issue.fixes[0].replacement)
@@ -315,16 +321,16 @@ impl Checker {
             if issue.message == MISPLACED_SPACE {
                 return true;
             }
+            let range = issue.range_in(line);
+            let behind = &line[range.end..];
             // What comes behind it says which word is meant.
             if issue.message == STRAY {
-                let behind = line[byte_index(line, issue.end)..].chars().next();
-                let is_clear = issue.end <= last_word || behind.is_some_and(|c| !c.is_whitespace());
-                return is_clear;
+                return issue.end <= last_word || behind.starts_with(|c: char| !c.is_whitespace());
             }
             // In "thisi s", the last letter belongs to what comes next.
-            let is_followed = line[byte_index(line, issue.end)..].chars().eq([' '])
-                || line[byte_index(line, issue.end)..].chars().eq(['\u{a0}']);
-            if is_followed && self.engines.has_letter_of_next(&languages, &issue.text) {
+            if matches!(behind, " " | "\u{a0}")
+                && self.engines.has_letter_of_next(&languages, &issue.text)
+            {
                 return false;
             }
             let is_everyday = issue.end <= last_word && self.is_everyday_slip(&languages, issue);
@@ -342,10 +348,9 @@ impl Checker {
             // Small letters can be a choice, but hardly this one.
             let is_capital = issue.text.to_lowercase() == fix.replacement.to_lowercase();
             let is_i = issue.text == "i" && fix.replacement == "I" && found.is_certain;
-            let start = byte_index(line, issue.start);
             is_i || is_slip
                 && !is_capital
-                && !may_go_on(line, start, &issue.text, &fix.replacement)
+                && !may_go_on(line, range.start, &issue.text, &fix.replacement)
                 && (is_sure
                     || is_everyday
                     || is_certain(issue)
@@ -393,9 +398,10 @@ impl Checker {
     fn without_new_capital(&self, languages: &[Language], line: &str, mut issue: Issue) -> Issue {
         let small = with_small_letter_of(&issue.text, &issue.fixes[0].replacement);
         if issue.kind == Kind::Spelling && small != issue.fixes[0].replacement {
-            let start = byte_index(line, issue.start);
+            let range = issue.range_in(line);
+            let start = range.start;
             let mut better = line.to_owned();
-            better.replace_range(start..start + issue.text.len(), &small);
+            better.replace_range(range, &small);
             if self.engines.is_right(languages, &better, start..start + small.len()) {
                 issue.fixes[0] = Fix { label: small.clone(), replacement: small };
             }
@@ -452,8 +458,7 @@ impl Checker {
         if old == new || old.len() != new.len() {
             return true;
         }
-        let mut languages = self.languages.clone();
-        languages.sort_by_key(|l| *l != language);
+        let languages = self.languages_from(language);
         let mended = self.engines.mend(&languages, text, true);
         let mut changed = old.iter().zip(&new).filter(|(old, new)| old != new);
         changed.all(|(old, new)| {
@@ -464,22 +469,33 @@ impl Checker {
         })
     }
 
+    /// The languages that are turned on, with this one first.
+    fn languages_from(&self, first: Language) -> Vec<Language> {
+        let mut languages = self.languages.clone();
+        languages.sort_by_key(|language| *language != first);
+        languages
+    }
+
     /// The language that has more of the words. `None` if no language is turned on.
     fn language_of(&self, text: &str) -> Option<Language> {
-        let words: Vec<&str> =
-            text.split(|c: char| !c.is_alphabetic()).filter(|w| w.len() > 1).take(200).collect();
-        let known =
-            |language: Language| words.iter().filter(|w| self.engines.knows(language, w)).count();
-        self.languages.iter().copied().rev().max_by_key(|l| known(*l))
+        let words: Vec<&str> = words_of(text).take(200).collect();
+        self.languages
+            .iter()
+            .copied()
+            .rev()
+            .max_by_key(|language| self.count_known(*language, &words))
     }
 
     /// The language that has more of the words in `line`, or the first one if that says nothing.
     fn language_of_line(&self, languages: &[Language], line: &str) -> Language {
-        let words = line.split(|c: char| !c.is_alphabetic()).filter(|w| w.len() > 1);
-        let words: Vec<&str> = words.collect();
-        let known = |language| words.iter().filter(|w| self.engines.knows(language, w)).count();
-        let best = languages.iter().rev().max_by_key(|language| known(**language));
+        let words: Vec<&str> = words_of(line).collect();
+        let best =
+            languages.iter().rev().max_by_key(|language| self.count_known(**language, &words));
         *best.expect("a language is turned on")
+    }
+
+    fn count_known(&self, language: Language, words: &[&str]) -> usize {
+        words.iter().filter(|word| self.engines.knows(language, word)).count()
     }
 
     fn is_accepted(&self, issue: &Issue) -> bool {
@@ -528,8 +544,7 @@ impl Checker {
         if !self.is_known_language(line) {
             return Vec::new();
         }
-        let mut languages = self.languages.clone();
-        languages.sort_by_key(|l| *l != language);
+        let languages = self.languages_from(language);
 
         let line_language = self.language_of_line(&languages, line);
         let is_english = line_language == Language::English;
@@ -654,8 +669,7 @@ impl Checker {
         languages: &[Language],
         line: &str,
     ) -> Vec<Mistake> {
-        let mut order = languages.to_vec();
-        order.sort_by_key(|l| *l != language);
+        let order = self.languages_from(language);
         let moved = self.engines.misplaced_spaces(&order, line).into_iter();
         let mut known: Vec<Mistake> = moved
             .filter(|(range, _)| {
@@ -684,12 +698,8 @@ impl Checker {
     fn is_known_language(&self, line: &str) -> bool {
         let words: Vec<&str> =
             line.split(|c: char| !c.is_alphabetic()).filter(|w| w.chars().count() > 1).collect();
-        let most_known = self
-            .languages
-            .iter()
-            .map(|l| words.iter().filter(|w| self.engines.knows(*l, w)).count())
-            .max()
-            .unwrap_or(0);
+        let known = self.languages.iter().map(|language| self.count_known(*language, &words));
+        let most_known = known.max().unwrap_or(0);
         words.len() < 4 || most_known * 2 >= words.len()
     }
 }
@@ -1199,6 +1209,11 @@ fn is_other_article(wrong: &str, right: &str) -> bool {
     let (wrong, right) = (wrong.to_lowercase(), right.to_lowercase());
     let is_open = |word: &str| word == "a" || word == "an";
     wrong == "the" && is_open(&right) || is_open(&wrong) && right == "the"
+}
+
+/// The words of a text without the marks around and inside them. Single letters say little.
+fn words_of(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphabetic()).filter(|word| word.len() > 1)
 }
 
 /// Where the `char` with this number starts.

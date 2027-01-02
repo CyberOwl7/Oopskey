@@ -13,6 +13,10 @@ publish = false
 [profile.release]
 strip = true
 
+# The build script goes through long word lists.
+[profile.release.build-override]
+opt-level = 3
+
 # What people download. Whole-program optimization also drops the networking library that the
 # standard library would otherwise link.
 [profile.dist]

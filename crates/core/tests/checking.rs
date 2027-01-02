@@ -353,3 +353,13 @@ fn leaves_borrowed_words_alone() {
         assert_eq!(flagged(text), Vec::<String>::new(), "{text}");
     }
 }
+
+#[test]
+fn a_long_line_without_an_end_takes_no_time() {
+    let text = "this is a sentence wich never ends ".repeat(40);
+    let start = std::time::Instant::now();
+    let found = issues(text.trim());
+    assert_eq!(found.iter().filter(|issue| issue.text == "wich").count(), 40);
+    // It took over ten seconds once. The machines that test this can be slow.
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}

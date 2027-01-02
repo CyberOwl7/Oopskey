@@ -43,6 +43,11 @@ impl Correction {
         self.wrong.chars().count() - self.kept() + self.behind
     }
 
+    /// Where a caret at `place` behind it is once it is made.
+    pub fn moved(&self, place: usize) -> usize {
+        (place + self.right.chars().count()).saturating_sub(self.wrong.chars().count())
+    }
+
     /// How many letters at the start are right already. They need not be typed again.
     pub fn kept(&self) -> usize {
         self.wrong
@@ -81,7 +86,7 @@ impl Made {
 }
 
 /// Web pages turn spaces into "\u{a0}" and back when something next to them changes.
-fn with_plain_spaces(text: &str) -> String {
+pub fn with_plain_spaces(text: &str) -> String {
     text.replace('\u{a0}', " ")
 }
 
