@@ -17,16 +17,16 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/cache@v5
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/registry
             target
-          key: test-${{ hashFiles('Cargo.lock') }}
+          key: test-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo fmt --all --check
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
@@ -35,7 +35,7 @@ jobs:
         run: cargo test --release -p oopskey -- --test-threads=1
         env:
           OOPSKEY_SHOTS: ${{ github.workspace }}\shots
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: screenshots
@@ -46,15 +46,15 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/cache@v5
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/registry
             target
-          key: package-${{ hashFiles('Cargo.lock') }}
+          key: package-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
       - run: rustup toolchain install stable --profile minimal
       # The way people build it: from a plain clone, by script. Twice, to replace one that runs.
       - name: Build, install and start
@@ -70,7 +70,33 @@ jobs:
           $running | Select-Object Id, Path | Format-List
           if ($running.Count -ne 1 -or $running[0].Path -ne "$env:LOCALAPPDATA\Programs\Oopskey\oopskey.exe") { exit 1 }
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Oopskey.lnk")) { exit 1 }
-          Stop-Process -Id $running[0].Id
+          $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Oopskey'
+          Get-ItemProperty $entry | Format-List
+          if ((Get-ItemProperty $entry).DisplayVersion -notmatch '^\d') { exit 1 }
+      - name: Uninstall, and check that everything is as before
+        shell: pwsh
+        run: |
+          $typing = 'HKCU:\Software\Microsoft\TabletTip\1.7'
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $data = "$env:APPDATA\Oopskey"
+          # As if "Turn off built-in spellcheck" and "Start with Windows" were on.
+          New-Item $typing -Force | Out-Null
+          Set-ItemProperty $typing EnableSpellchecking 0 -Type DWord
+          '{"windows":{"EnableSpellchecking":1}}' | Set-Content "$data\built-in-spellcheck.json"
+          Set-ItemProperty $run Oopskey 'x'
+          & cmd /c '"scripts\Uninstall Oopskey.cmd"'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $left = @(
+            "$env:LOCALAPPDATA\Programs\Oopskey"
+            "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Oopskey.lnk"
+            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Oopskey'
+            "$data\built-in-spellcheck.json"
+          ) | Where-Object { Test-Path $_ }
+          if ($left) { Write-Host "Left behind: $left"; exit 1 }
+          if (Get-Process oopskey -ErrorAction SilentlyContinue) { Write-Host 'Still running'; exit 1 }
+          if ((Get-Item $run).GetValue('Oopskey')) { Write-Host 'Still starts with Windows'; exit 1 }
+          if ((Get-ItemProperty $typing).EnableSpellchecking -ne 1) { Write-Host 'Spellcheck still off'; exit 1 }
+          if (-not (Test-Path "$data\dictionary.txt")) { Write-Host 'The dictionary is gone'; exit 1 }
       - name: Check that the app cannot reach the network
         shell: pwsh
         run: ./scripts/_check-offline.ps1 target/dist/oopskey.exe
@@ -80,7 +106,7 @@ jobs:
           New-Item -ItemType Directory download | Out-Null
           Copy-Item target/dist/oopskey.exe, LICENSE, THIRD-PARTY.md download
           Copy-Item -Recurse vendor/flickwort/app/src/main/assets/licenses download/licenses
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: oopskey
           path: download

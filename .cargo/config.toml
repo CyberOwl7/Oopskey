@@ -1,0 +1,9 @@
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = [
+    # Needs no Visual C++ runtime on the PC.
+    "-Ctarget-feature=+crt-static",
+    # Jumps only go to where functions start, which makes faults harder to abuse.
+    "-Ccontrol-flow-guard",
+    # Takes the libraries of Windows only from Windows, never from the folder of the program.
+    "-Clink-arg=/DEPENDENTLOADFLAG:0x800",
+]

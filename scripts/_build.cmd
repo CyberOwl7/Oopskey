@@ -1,8 +1,14 @@
 @echo off
 rem Shared by the scripts in this folder: gets Flickwort's part of the code, checks for Rust, then runs "build",
-rem "test" or "install".
+rem "test" or "install". "uninstall" needs none of that.
 setlocal
 cd /d "%~dp0.."
+
+if /i "%~1"=="uninstall" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\_uninstall.ps1
+  if errorlevel 1 goto failed
+  goto passed
+)
 
 rem Only the first time, and when Oopskey moved on to a newer Flickwort, this needs the internet.
 echo Getting the language data from Flickwort...
@@ -40,6 +46,8 @@ if /i not "%~1"=="install" (
   echo Done: target\dist\oopskey.exe
   goto passed
 )
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\_check-offline.ps1 target\dist\oopskey.exe
+if errorlevel 1 goto failed
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\_install.ps1 target\dist\oopskey.exe
 if errorlevel 1 goto failed
 
